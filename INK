@@ -84,7 +84,8 @@ local Config = {
 
     AutoBandage = false,
     AntiStunRagdoll = false,
-    AutoDodge = false
+    AutoDodge = false,
+    AutoDodgeRange = 10
 }
 
 local Lifecycle = {
@@ -2385,7 +2386,7 @@ do
 end
 
 do
-    local RANGE, COOLDOWN = 10, 0.65
+    local COOLDOWN = 0.65
     local lastDodge = 0
     local currentDodgeTool = nil
     local SharedFunctions, UsedToolWrapper = nil, nil
@@ -2471,7 +2472,7 @@ do
 
         local offset = myRoot.Position - attRoot.Position
         local dist = offset.Magnitude
-        if dist > RANGE or dist < 0.01 then return end
+        if dist > Config.AutoDodgeRange or dist < 0.01 then return end
         if attRoot.CFrame.LookVector:Dot(offset.Unit) <= 0.35 then return end
 
         lastDodge = os.clock()
@@ -2813,6 +2814,14 @@ CatCombat:CreateToggle(
     function(val)
         Config.AutoDodge = val
         Lifecycle.Refresh()
+    end
+)
+CatCombat:CreateSlider(
+    "Dodge Range",
+    "Set the distance in studs to trigger Auto Dodge",
+    1, 15, 10, 0.5,
+    function(val)
+        Config.AutoDodgeRange = val
     end
 )
 
