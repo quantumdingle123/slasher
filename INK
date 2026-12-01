@@ -1,0 +1,2917 @@
+-- ==============================================================================
+-- [ SLASHER // INK - MODULAR OPTIMIZED HUB ]
+-- UI Library: SyntaxisLib v2.3.0 (https://github.com/quantumdingle123/GUILib)
+-- Architecture: Round-Gated Lazy Lifecycle (Zero Idle Overhead)
+-- ==============================================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if type(env.SlasherINKCleanup) == "function" then
+    pcall(env.SlasherINKCleanup)
+end
+
+-- ==============================================================================
+-- [ RATE-LIMITED ERROR REPORTER (ZERO OVERHEAD ON SUCCESS PATH) ]
+-- ==============================================================================
+local _errLastWarn = {}
+local function reportError(feature, err)
+    local msg = tostring(err)
+    local key = tostring(feature) .. "|" .. msg
+    local now = os.clock()
+    if (_errLastWarn[key] or 0) + 5 <= now then
+        _errLastWarn[key] = now
+        warn(string.format("[Slasher Error][%s] %s", tostring(feature), msg))
+    end
+end
+
+local function safeCall(feature, fn, ...)
+    local ok, r1, r2, r3 = pcall(fn, ...)
+    if not ok then
+        reportError(feature, r1)
+        return false, r1
+    end
+    return true, r1, r2, r3
+end
+
+local function disconnectList(list)
+    for i = #list, 1, -1 do
+        local c = list[i]
+        if c and c.Connected then
+            pcall(c.Disconnect, c)
+        end
+        list[i] = nil
+    end
+end
+
+local function getHiddenParent()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            return hui
+        end
+    end
+    return CoreGui
+end
+
+local function randomName()
+    return HttpService:GenerateGUID(false):gsub("-", ""):sub(1, 12)
+end
+
+-- ==============================================================================
+-- [ SHARED RUNTIME STATE & CONFIG ]
+-- ==============================================================================
+local Alive = true
+local Window = nil
+local GlobalConnections = {}
+
+local Config = {
+    -- Mini Games
+    RemoveInjury = false,
+    DalgonaAntiCrack = false,
+    DalgonaTapComplete = false,
+    HnsEsp = false,
+    HnsShowExit = true,
+    HnsShowDoors = true,
+    HnsShowKeys = true,
+    HnsShowStairs = true,
+    InfStamina = false,
+    AutoPentathlon = false,
+    AntiRopeHit = false,
+    GlassBridgeEsp = false,
+    AutoPoleAim = false,
+    -- Utilities -> Player
+    UniversalQTE = false,
+    AutoShoot = false,
+    AutoShootFOV = 150,
+    -- Utilities -> Combat & Survival
+    AutoBandage = false,
+    AntiStunRagdoll = false,
+    AutoDodge = false
+}
+
+-- ==============================================================================
+-- [ ROUND-GATED LAZY LIFECYCLE MANAGER ]
+-- Active = Feature.IsEnabled() AND Feature.IsRelevant()
+-- ==============================================================================
+local Lifecycle = {
+    CurrentGame = "",
+    Features = {}
+}
+
+local function readCurrentGame()
+    local values = Workspace:FindFirstChild("Values")
+    local cg = values and values:FindFirstChild("CurrentGame")
+    if cg and (cg:IsA("StringValue") or cg:IsA("ValueBase")) then
+        return tostring(cg.Value or "")
+    end
+    return ""
+end
+
+function Lifecycle.Register(name, def)
+    def.Name = name
+    def.Active = false
+    table.insert(Lifecycle.Features, def)
+    return def
+end
+
+function Lifecycle.Refresh()
+    if not Alive then return end
+    Lifecycle.CurrentGame = readCurrentGame()
+    for _, feat in ipairs(Lifecycle.Features) do
+        local want = feat.IsEnabled() and (not feat.IsRelevant or feat.IsRelevant(Lifecycle.CurrentGame))
+        if want and not feat.Active then
+            feat.Active = true
+            safeCall(feat.Name .. ".Start", feat.Start)
+        elseif not want and feat.Active then
+            feat.Active = false
+            safeCall(feat.Name .. ".Stop", feat.Stop)
+        elseif want and feat.Active and feat.OnUpdate then
+            safeCall(feat.Name .. ".Update", feat.OnUpdate)
+        end
+    end
+end
+
+function Lifecycle.StopAll()
+    for _, feat in ipairs(Lifecycle.Features) do
+        if feat.Active then
+            feat.Active = false
+            pcall(feat.Stop)
+        end
+        if feat.Destroy then
+            pcall(feat.Destroy)
+        end
+    end
+end
+
+-- Watch workspace.Values.CurrentGame + key fallback world/player events
+local currentGameConn = nil
+local function bindCurrentGameValue(cg)
+    if currentGameConn and currentGameConn.Connected then
+        currentGameConn:Disconnect()
+    end
+    currentGameConn = nil
+    if cg and cg:IsA("ValueBase") then
+        currentGameConn = cg.Changed:Connect(function()
+            Lifecycle.Refresh()
+        end)
+        table.insert(GlobalConnections, currentGameConn)
+    end
+    Lifecycle.Refresh()
+end
+
+local function bindValuesFolder(values)
+    if not values then return end
+    local cg = values:FindFirstChild("CurrentGame")
+    if cg then
+        bindCurrentGameValue(cg)
+    end
+    table.insert(GlobalConnections, values.ChildAdded:Connect(function(child)
+        if child.Name == "CurrentGame" then
+            bindCurrentGameValue(child)
+        end
+    end))
+end
+
+local existingValues = Workspace:FindFirstChild("Values")
+if existingValues then
+    bindValuesFolder(existingValues)
+end
+table.insert(GlobalConnections, Workspace.ChildAdded:Connect(function(child)
+    if child.Name == "Values" then
+        bindValuesFolder(child)
+    elseif child.Name == "HideAndSeekMap" or child.Name == "GlassBridge" then
+        Lifecycle.Refresh()
+    end
+end))
+table.insert(GlobalConnections, Workspace.ChildRemoved:Connect(function(child)
+    if child.Name == "HideAndSeekMap" or child.Name == "GlassBridge" then
+        Lifecycle.Refresh()
+    end
+end))
+table.insert(GlobalConnections, LocalPlayer.ChildAdded:Connect(function(child)
+    if child.Name == "PlayingDalgonaCurrently" then
+        Lifecycle.Refresh()
+    end
+end))
+table.insert(GlobalConnections, LocalPlayer.ChildRemoved:Connect(function(child)
+    if child.Name == "PlayingDalgonaCurrently" then
+        Lifecycle.Refresh()
+    end
+end))
+
+local jumpZoneConn = nil
+local function bindJumpZoneWatcher(char)
+    if jumpZoneConn and jumpZoneConn.Connected then
+        jumpZoneConn:Disconnect()
+    end
+    jumpZoneConn = nil
+    if char then
+        jumpZoneConn = char:GetAttributeChangedSignal("JumpRopeZone"):Connect(function()
+            Lifecycle.Refresh()
+        end)
+        table.insert(GlobalConnections, jumpZoneConn)
+    end
+end
+if LocalPlayer.Character then
+    bindJumpZoneWatcher(LocalPlayer.Character)
+end
+table.insert(GlobalConnections, LocalPlayer.CharacterAdded:Connect(function(char)
+    bindJumpZoneWatcher(char)
+    Lifecycle.Refresh()
+end))
+
+-- ==============================================================================
+-- [ FEATURE 1: RED LIGHT, GREEN LIGHT — REMOVE INJURY ]
+-- ==============================================================================
+do
+    local BLOCKED = { InjuredWalking = true, Crawling = true, CantRun = true }
+    local BASE_WS, SPRINT_WS = 14, 28
+    local conns = {}
+    local isSettingSpeed = false
+    local wasInjured = false
+    local SharedFunctions, origCheckIfStunned = nil, nil
+    local hooked = false
+
+    local function installHook()
+        if hooked then return end
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local mod = mods and mods:FindFirstChild("SharedFunctions")
+        if not mod then return end
+        local ok, sf = safeCall("RemoveInjury.Require", require, mod)
+        if ok and type(sf) == "table" and type(sf.CheckIfStunned) == "function" then
+            SharedFunctions = sf
+            origCheckIfStunned = sf.CheckIfStunned
+            sf.CheckIfStunned = function(char, opts, ...)
+                if Alive and Config.RemoveInjury and char == LocalPlayer.Character and type(opts) == "table" and opts.running then
+                    if not (char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll")) then
+                        return false
+                    end
+                end
+                return origCheckIfStunned(char, opts, ...)
+            end
+            hooked = true
+        end
+    end
+
+    local function restoreHook()
+        if hooked and SharedFunctions and origCheckIfStunned then
+            SharedFunctions.CheckIfStunned = origCheckIfStunned
+        end
+        hooked = false
+    end
+
+    local function fixWalkSpeed(char, hum)
+        if isSettingSpeed or not (Config.RemoveInjury and char and hum) then return end
+        if hum.Health <= 0 or char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll") then return end
+        local ws = hum.WalkSpeed
+        if ws <= 0 then return end
+        if wasInjured and ws < BASE_WS then
+            isSettingSpeed = true
+            hum.WalkSpeed = math.clamp(ws * 2, BASE_WS, SPRINT_WS)
+            isSettingSpeed = false
+        elseif wasInjured and ws == BASE_WS then
+            local recentRun = char:GetAttribute("RecentRun")
+            if type(recentRun) == "number" and (tick() - recentRun) < 1.5 then
+                isSettingSpeed = true
+                hum.WalkSpeed = SPRINT_WS
+                isSettingSpeed = false
+            end
+        end
+    end
+
+    local function bindChar(char)
+        if not char then return end
+        wasInjured = false
+        for _, child in ipairs(char:GetChildren()) do
+            if BLOCKED[child.Name] then
+                wasInjured = true
+                task.defer(function()
+                    if child and child.Parent then pcall(child.Destroy, child) end
+                end)
+            end
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+        if hum then
+            fixWalkSpeed(char, hum)
+            table.insert(conns, hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+                fixWalkSpeed(char, hum)
+            end))
+            table.insert(conns, hum.HealthChanged:Connect(function(hp)
+                if hp >= hum.MaxHealth then wasInjured = false end
+            end))
+        end
+        table.insert(conns, char.ChildAdded:Connect(function(child)
+            if BLOCKED[child.Name] then
+                wasInjured = true
+                task.defer(function()
+                    if child and child.Parent then pcall(child.Destroy, child) end
+                    fixWalkSpeed(char, char:FindFirstChildOfClass("Humanoid"))
+                end)
+            elseif wasInjured and child:IsA("NumberValue") and child.Name == "Value" then
+                task.defer(function()
+                    if child and child.Parent then pcall(child.Destroy, child) end
+                    fixWalkSpeed(char, char:FindFirstChildOfClass("Humanoid"))
+                end)
+            end
+        end))
+    end
+
+    Lifecycle.Register("RemoveInjury", {
+        IsEnabled = function() return Config.RemoveInjury end,
+        IsRelevant = function(cg)
+            if cg == "RedLightGreenLight" then return true end
+            local c = LocalPlayer.Character
+            return c ~= nil and (c:FindFirstChild("InjuredWalking") ~= nil or c:FindFirstChild("Crawling") ~= nil)
+        end,
+        Start = function()
+            disconnectList(conns)
+            installHook()
+            if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
+        end,
+        Stop = function()
+            disconnectList(conns)
+            wasInjured = false
+            restoreHook()
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 2: DALGONA — UNIFIED ANTI-CRACK & TAP-COMPLETE ]
+-- ==============================================================================
+do
+    local DalgonaV2, DalgonaClientScript, origGetRadii = nil, nil, nil
+    local hooked = false
+    local conns = {}
+
+    local function ensureRefs()
+        if DalgonaV2 then return true end
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local games = mods and mods:FindFirstChild("Games")
+        if not games then return false end
+        DalgonaClientScript = games:FindFirstChild("DalgonaClient")
+        local v2Mod = games:FindFirstChild("DalgonaReworkV2")
+        if v2Mod then
+            local ok, mod = safeCall("Dalgona.Require", require, v2Mod)
+            if ok and type(mod) == "table" then
+                DalgonaV2 = mod
+                return true
+            end
+        end
+        return false
+    end
+
+    local function patchLegacyUpvalues()
+        if not (Config.DalgonaAntiCrack or Config.DalgonaTapComplete) then return end
+        if type(getgc) ~= "function" or not DalgonaClientScript then return end
+        local getUpvals = (type(debug) == "table" and debug.getupvalues) or getupvalues
+        local setUpval = (type(debug) == "table" and debug.setupvalue) or setupvalue
+        if not (getUpvals and setUpval) then return end
+
+        for _, fn in ipairs(getgc(false)) do
+            if type(fn) == "function" and islclosure(fn) and not isexecutorclosure(fn) then
+                local envOk, fenv = pcall(getfenv, fn)
+                if envOk and type(fenv) == "table" and fenv.script == DalgonaClientScript then
+                    local okU, upvals = pcall(getUpvals, fn)
+                    if okU and type(upvals) == "table" then
+                        if Config.DalgonaAntiCrack then
+                            for idx, val in pairs(upvals) do
+                                if type(val) == "number" and val > 0.015 and val < 0.15 then
+                                    pcall(setUpval, fn, idx, 999)
+                                end
+                            end
+                        end
+                        if Config.DalgonaTapComplete then
+                            local smallestIdx, smallestVal = nil, math.huge
+                            for idx, val in pairs(upvals) do
+                                if type(val) == "number" and val > 0.01 and val < 0.25 and val < smallestVal then
+                                    smallestVal = val
+                                    smallestIdx = idx
+                                end
+                            end
+                            if smallestIdx then
+                                pcall(setUpval, fn, smallestIdx, 999)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function installHook()
+        if hooked or not ensureRefs() then return end
+        if type(DalgonaV2.GetRadii) == "function" then
+            origGetRadii = DalgonaV2.GetRadii
+            DalgonaV2.GetRadii = function(shapeName)
+                local hitRadius, safeRadius = origGetRadii(shapeName)
+                if Alive then
+                    if Config.DalgonaTapComplete then hitRadius = 999 end
+                    if Config.DalgonaAntiCrack then safeRadius = 999 end
+                end
+                return hitRadius, safeRadius
+            end
+            hooked = true
+        end
+    end
+
+    local function restoreHook()
+        if hooked and DalgonaV2 and origGetRadii then
+            DalgonaV2.GetRadii = origGetRadii
+        end
+        hooked = false
+    end
+
+    Lifecycle.Register("Dalgona", {
+        IsEnabled = function()
+            return Config.DalgonaAntiCrack or Config.DalgonaTapComplete
+        end,
+        IsRelevant = function(cg)
+            return cg == "Dalgona" or LocalPlayer:FindFirstChild("PlayingDalgonaCurrently") ~= nil
+        end,
+        Start = function()
+            disconnectList(conns)
+            installHook()
+            if LocalPlayer:FindFirstChild("PlayingDalgonaCurrently") then
+                task.delay(0.25, patchLegacyUpvalues)
+            end
+            table.insert(conns, LocalPlayer.ChildAdded:Connect(function(child)
+                if child.Name == "PlayingDalgonaCurrently" then
+                    task.delay(0.25, patchLegacyUpvalues)
+                end
+            end))
+        end,
+        OnUpdate = function()
+            if LocalPlayer:FindFirstChild("PlayingDalgonaCurrently") then
+                patchLegacyUpvalues()
+            end
+        end,
+        Stop = function()
+            disconnectList(conns)
+            restoreHook()
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 3: HIDE & SEEK — COMBINED ESP (EXIT, DOORS, KEYS, STAIRS) ]
+-- ==============================================================================
+do
+    local SHAPE_ICONS = {}
+    local COLORS = {
+        Exit = Color3.fromRGB(0, 255, 128),
+        KeyTint = Color3.fromRGB(255, 225, 70),
+        DoorTint = Color3.fromRGB(255, 255, 255),
+        StairUp = Color3.fromRGB(80, 220, 255),
+        StairDown = Color3.fromRGB(255, 165, 60)
+    }
+
+    local holder, arrowFolder = nil, nil
+    local billboards = {}
+    local stairs = {}
+    local cachedStairMap = nil
+    local loopToken = 0
+
+    local function ensureContainers()
+        if not (holder and holder.Parent) then
+            holder = Instance.new("Folder")
+            holder.Name = "SlasherHnsEspHolder"
+            local ok = pcall(function() holder.Parent = getHiddenParent() end)
+            if not ok or not holder.Parent then
+                holder.Parent = LocalPlayer:WaitForChild("PlayerGui")
+            end
+        end
+        if not (arrowFolder and arrowFolder.Parent) then
+            arrowFolder = Instance.new("Folder")
+            arrowFolder.Name = "SlasherHnsStairs"
+            arrowFolder.Parent = Workspace.CurrentCamera or Workspace
+        end
+    end
+
+    local function loadGameIcons()
+        local ui = ReplicatedStorage:FindFirstChild("UI")
+        if not ui then return end
+        local sources = {
+            ui:FindFirstChild("WallRequiresKeyThatYouDontHave") and ui.WallRequiresKeyThatYouDontHave:FindFirstChild("Back"),
+            ui:FindFirstChild("ExtraHideAndSeekStuff")
+                and ui.ExtraHideAndSeekStuff:FindFirstChild("ExitBillboardGui")
+                and ui.ExtraHideAndSeekStuff.ExitBillboardGui:FindFirstChild("Back"),
+            ui:FindFirstChild("PlayingUIHideAndSeek")
+                and ui.PlayingUIHideAndSeek:FindFirstChild("TopBar")
+                and ui.PlayingUIHideAndSeek.TopBar:FindFirstChild("Hiders")
+                and ui.PlayingUIHideAndSeek.TopBar.Hiders:FindFirstChild("KeyHolder")
+        }
+        for _, container in ipairs(sources) do
+            if container then
+                for _, shape in ipairs({ "Circle", "Triangle", "Square" }) do
+                    if not SHAPE_ICONS[shape] then
+                        local img = container:FindFirstChild(shape)
+                        if img and img:IsA("ImageLabel") and img.Image ~= "" then
+                            SHAPE_ICONS[shape] = img.Image
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function getAdorneePart(inst)
+        if not inst then return nil end
+        if inst:IsA("BasePart") then return inst end
+        if inst:IsA("Model") then
+            local dp = inst:FindFirstChild("DoorPart")
+            local md = dp and dp:FindFirstChild("MainDoorPart")
+            if md and md:IsA("BasePart") then return md end
+            return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+        end
+        return nil
+    end
+
+    local function removeEsp(target)
+        local entry = billboards[target]
+        if entry then
+            if entry.Gui then entry.Gui:Destroy() end
+            billboards[target] = nil
+        end
+    end
+
+    local function clearBillboards()
+        for target in pairs(billboards) do
+            removeEsp(target)
+        end
+    end
+
+    local function clearStairs()
+        for _, entry in ipairs(stairs) do
+            if entry.Highlight then entry.Highlight:Destroy() end
+            if entry.Arrow then entry.Arrow:Destroy() end
+        end
+        table.clear(stairs)
+        cachedStairMap = nil
+    end
+
+    local function setIconEsp(target, adornee, iconId, subText, iconTint, textColor, iconSize)
+        local entry = billboards[target]
+        if not entry or not entry.Gui.Parent then
+            local bb = Instance.new("BillboardGui")
+            bb.Name = "EspIcon"
+            bb.AlwaysOnTop = true
+            bb.Size = UDim2.fromOffset(44, 44)
+            bb.StudsOffsetWorldSpace = Vector3.new(0, 1.8, 0)
+            bb.MaxDistance = 0
+            bb.ResetOnSpawn = false
+            bb.Parent = holder
+
+            local img = Instance.new("ImageLabel")
+            img.Name = "Icon"
+            img.BackgroundTransparency = 1
+            img.AnchorPoint = Vector2.new(0.5, 0)
+            img.Position = UDim2.fromScale(0.5, 0)
+            img.ScaleType = Enum.ScaleType.Fit
+            img.Parent = bb
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Name = "SubText"
+            lbl.BackgroundTransparency = 1
+            lbl.AnchorPoint = Vector2.new(0.5, 1)
+            lbl.Position = UDim2.fromScale(0.5, 1)
+            lbl.Size = UDim2.new(1.8, 0, 0, 14)
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 10
+            lbl.TextStrokeTransparency = 0.2
+            lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+            lbl.Parent = bb
+
+            entry = { Gui = bb, Icon = img, Label = lbl }
+            billboards[target] = entry
+        end
+        if entry.Gui.Adornee ~= adornee then entry.Gui.Adornee = adornee end
+        local sz = iconSize or 22
+        if iconId and iconId ~= "" then
+            entry.Icon.Visible = true
+            entry.Icon.Image = iconId
+            entry.Icon.ImageColor3 = iconTint or Color3.new(1, 1, 1)
+            entry.Icon.Size = UDim2.fromOffset(sz, sz)
+            entry.Gui.Size = UDim2.fromOffset(math.max(46, sz + 14), sz + 16)
+        else
+            entry.Icon.Visible = false
+            entry.Gui.Size = UDim2.fromOffset(110, 20)
+        end
+        entry.Label.Text = subText or ""
+        entry.Label.TextColor3 = textColor or Color3.new(1, 1, 1)
+    end
+
+    local function getWallSlopeInfo(wallModel)
+        local bestPart, bestLen, bestAxis = nil, 0, nil
+        for _, d in ipairs(wallModel:GetDescendants()) do
+            if d:IsA("BasePart") then
+                local cf = d.CFrame
+                local axes = {
+                    { len = d.Size.X, dir = cf.RightVector },
+                    { len = d.Size.Y, dir = cf.UpVector },
+                    { len = d.Size.Z, dir = cf.LookVector }
+                }
+                for _, a in ipairs(axes) do
+                    if a.len > bestLen and math.abs(a.dir.Y) > 0.2 and math.abs(a.dir.Y) < 0.85 then
+                        bestPart, bestLen, bestAxis = d, a.len, a.dir
+                    end
+                end
+            end
+        end
+        if bestPart and bestAxis then
+            local upDir = (bestAxis.Y < 0 and -bestAxis or bestAxis).Unit
+            return bestPart.Position, upDir, bestLen
+        end
+        local ok, cf = pcall(function() return wallModel:GetBoundingBox() end)
+        return (ok and cf and cf.Position or Vector3.zero), Vector3.new(0, 0.5, 0.866).Unit, 24
+    end
+
+    local function createPathArrowModel(centerPos, dir, stairLen)
+        local totalLen = math.clamp((stairLen or 24) * 0.58, 10, 16)
+        local headLen = 3.4
+        local shaftLen = totalLen - headLen
+        local thickness, shaftWidth, wingWidth = 0.45, 0.8, 1.9
+        local model = Instance.new("Model")
+        model.Name = "StairsArrow"
+        local baseCF = CFrame.lookAt(centerPos, centerPos + dir, Vector3.new(0, 1, 0))
+        local function makePart(cls, size, localCF)
+            local p = Instance.new(cls)
+            p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+            p.Material = Enum.Material.SmoothPlastic
+            p.Size = size
+            p.CFrame = baseCF * localCF
+            p.Parent = model
+            return p
+        end
+        local root = makePart("Part", Vector3.new(0.2, 0.2, 0.2), CFrame.new())
+        root.Transparency = 1
+        model.PrimaryPart = root
+        makePart("Part", Vector3.new(shaftWidth, thickness, shaftLen), CFrame.new(0, 0, headLen * 0.5))
+        local headZ = -(shaftLen * 0.5)
+        makePart("WedgePart", Vector3.new(thickness, wingWidth, headLen), CFrame.new(-wingWidth * 0.5, 0, headZ) * CFrame.Angles(0, 0, math.rad(90)))
+        makePart("WedgePart", Vector3.new(thickness, wingWidth, headLen), CFrame.new(wingWidth * 0.5, 0, headZ) * CFrame.Angles(0, 0, math.rad(-90)))
+        model.Parent = arrowFolder
+        return model
+    end
+
+    local function scanMapStairs(map)
+        clearStairs()
+        cachedStairMap = map
+        ensureContainers()
+        local walls = {}
+        for _, floorName in ipairs({ "F1", "F2", "F3" }) do
+            local fm = map:FindFirstChild(floorName)
+            if fm then
+                for _, inst in ipairs(fm:GetDescendants()) do
+                    if inst:IsA("Model") and inst.Name:sub(1, 14) == "RightStairWall" then
+                        local pos, upDir, len = getWallSlopeInfo(inst)
+                        table.insert(walls, { Model = inst, Pos = pos, UpDir = upDir, Len = len, Paired = false })
+                    end
+                end
+            end
+        end
+        local count = 0
+        for i = 1, #walls do
+            if count >= 28 then break end
+            local w1 = walls[i]
+            if not w1.Paired then
+                w1.Paired = true
+                local partner, bestDist = nil, 18
+                for j = i + 1, #walls do
+                    local w2 = walls[j]
+                    if not w2.Paired and w1.UpDir:Dot(w2.UpDir) > 0.9 then
+                        local d = (w1.Pos - w2.Pos).Magnitude
+                        if d < bestDist then bestDist, partner = d, w2 end
+                    end
+                end
+                local center, upDir, len = w1.Pos, w1.UpDir, w1.Len
+                if partner then
+                    partner.Paired = true
+                    center = (w1.Pos + partner.Pos) * 0.5
+                    upDir = (w1.UpDir + partner.UpDir).Unit
+                    len = (w1.Len + partner.Len) * 0.5
+                end
+                center = center + Vector3.new(0, 1.5, 0)
+                count += 1
+                local arrow = createPathArrowModel(center, upDir, len)
+                local hl = Instance.new("Highlight")
+                hl.Name = "StairsHL"
+                hl.Adornee = arrow
+                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.FillColor = COLORS.StairUp
+                hl.OutlineColor = Color3.new(1, 1, 1)
+                hl.FillTransparency = 0.25
+                hl.OutlineTransparency = 0
+                hl.Parent = holder
+                table.insert(stairs, { Source = w1.Model, Center = center, UpDir = upDir, Arrow = arrow, Highlight = hl, PointingUp = true })
+            end
+        end
+    end
+
+    local function updateStairs(map, myY)
+        if not Config.HnsShowStairs then
+            if #stairs > 0 then clearStairs() end
+            return
+        end
+        if cachedStairMap ~= map or #stairs == 0 then
+            scanMapStairs(map)
+        end
+        for i = #stairs, 1, -1 do
+            local entry = stairs[i]
+            if not (entry.Source and entry.Source.Parent and entry.Arrow and entry.Arrow.Parent and entry.Highlight and entry.Highlight.Parent) then
+                if entry.Highlight then entry.Highlight:Destroy() end
+                if entry.Arrow then entry.Arrow:Destroy() end
+                table.remove(stairs, i)
+            else
+                local shouldUp = myY == nil or entry.Center.Y >= (myY - 1.0)
+                local color = shouldUp and COLORS.StairUp or COLORS.StairDown
+                if entry.PointingUp ~= shouldUp then
+                    entry.PointingUp = shouldUp
+                    local dir = shouldUp and entry.UpDir or -entry.UpDir
+                    entry.Arrow:PivotTo(CFrame.lookAt(entry.Center, entry.Center + dir, Vector3.new(0, 1, 0)))
+                end
+                entry.Highlight.FillColor = color
+            end
+        end
+    end
+
+    local function getMyKeys()
+        local keys = {}
+        local folder = LocalPlayer:FindFirstChild("CurrentKeys")
+        if folder then
+            for _, child in ipairs(folder:GetChildren()) do keys[child.Name] = true end
+        end
+        return keys
+    end
+
+    local function detectShape(inst)
+        local attr = inst:GetAttribute("KeyType") or inst:GetAttribute("Key") or inst:GetAttribute("Shape")
+        local raw = (type(attr) == "string" and attr or inst.Name):lower()
+        if raw:find("square", 1, true) then return "Square"
+        elseif raw:find("triangle", 1, true) then return "Triangle"
+        elseif raw:find("circle", 1, true) then return "Circle" end
+        return nil
+    end
+
+    local function updateEsp()
+        local map = Workspace:FindFirstChild("HideAndSeekMap")
+        if not map then
+            clearBillboards()
+            clearStairs()
+            return
+        end
+        ensureContainers()
+        if not next(SHAPE_ICONS) then loadGameIcons() end
+
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local myPos = hrp and hrp.Position
+        local myKeys = getMyKeys()
+        local hasAllKeys = (myKeys.Square == true) and (myKeys.Triangle == true) and (myKeys.Circle == true)
+
+        updateStairs(map, myPos and myPos.Y or nil)
+
+        local activeTargets = {}
+        local fixedDoors = map:FindFirstChild("NEWFIXEDDOORS")
+        if fixedDoors then
+            for floorNum = 1, 3 do
+                local floorFolder = fixedDoors:FindFirstChild("Floor" .. floorNum)
+                if floorFolder then
+                    for _, obj in ipairs(floorFolder:GetChildren()) do
+                        if Config.HnsShowExit and obj.Name == "EXITDOORS" then
+                            for _, exitDoor in ipairs(obj:GetChildren()) do
+                                if exitDoor:IsA("Model") and exitDoor.Name == "EXITDOOR" and exitDoor:GetAttribute("ActuallyWorks") then
+                                    local part = getAdorneePart(exitDoor)
+                                    if part then
+                                        activeTargets[exitDoor] = true
+                                        local inserted = 0
+                                        for _, k in ipairs({ "Square", "Triangle", "Circle" }) do
+                                            if exitDoor:GetAttribute(k) then inserted += 1 end
+                                        end
+                                        local dist = myPos and math.floor((part.Position - myPos).Magnitude + 0.5) or 0
+                                        local label = (exitDoor:GetAttribute("CANESCAPE") or inserted >= 3)
+                                            and string.format("EXIT OPEN (%dm)", dist)
+                                            or string.format("EXIT %d/3 (%dm)", inserted, dist)
+                                        setIconEsp(exitDoor, part, nil, label, nil, COLORS.Exit)
+                                    end
+                                end
+                            end
+                        elseif Config.HnsShowDoors and not hasAllKeys and obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
+                            local keyNeeded = obj:GetAttribute("KeyNeeded")
+                            if keyNeeded and not obj:GetAttribute("UNLOCKED") and myKeys[keyNeeded] then
+                                local part = getAdorneePart(obj)
+                                if part then
+                                    activeTargets[obj] = true
+                                    local dist = myPos and math.floor((part.Position - myPos).Magnitude + 0.5) or 0
+                                    setIconEsp(obj, part, SHAPE_ICONS[keyNeeded], string.format("%dm", dist), COLORS.DoorTint, Color3.new(1, 1, 1), 22)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if Config.HnsShowKeys and not hasAllKeys then
+            local effects = Workspace:FindFirstChild("Effects")
+            if effects then
+                for _, inst in ipairs(effects:GetChildren()) do
+                    if (inst:IsA("Model") or inst:IsA("BasePart")) and inst.Name:lower():find("key", 1, true) then
+                        local shape = detectShape(inst)
+                        if shape and not myKeys[shape] then
+                            local part = getAdorneePart(inst)
+                            if part then
+                                activeTargets[inst] = true
+                                local dist = myPos and math.floor((part.Position - myPos).Magnitude + 0.5) or 0
+                                setIconEsp(inst, part, SHAPE_ICONS[shape], string.format("KEY %dm", dist), COLORS.KeyTint, COLORS.KeyTint, 26)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        for target in pairs(billboards) do
+            if not activeTargets[target] or not target.Parent then
+                removeEsp(target)
+            end
+        end
+    end
+
+    Lifecycle.Register("HideAndSeekESP", {
+        IsEnabled = function() return Config.HnsEsp end,
+        IsRelevant = function(cg)
+            return cg == "HideAndSeek" or Workspace:FindFirstChild("HideAndSeekMap") ~= nil
+        end,
+        Start = function()
+            loopToken += 1
+            local myToken = loopToken
+            ensureContainers()
+            task.spawn(function()
+                while Alive and Config.HnsEsp and loopToken == myToken do
+                    safeCall("HideAndSeekESP", updateEsp)
+                    task.wait(0.25)
+                end
+            end)
+        end,
+        OnUpdate = function()
+            safeCall("HideAndSeekESP", updateEsp)
+        end,
+        Stop = function()
+            loopToken += 1
+            clearBillboards()
+            clearStairs()
+        end,
+        Destroy = function()
+            loopToken += 1
+            clearBillboards()
+            clearStairs()
+            if holder and holder.Parent then holder:Destroy() end
+            if arrowFolder and arrowFolder.Parent then arrowFolder:Destroy() end
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 4: HIDE & SEEK — INFINITE STAMINA ]
+-- ==============================================================================
+do
+    local conns = {}
+    local charConns = {}
+
+    local function hookStaminaValue(valObj)
+        if not (valObj and valObj:IsA("NumberValue")) then return end
+        if valObj.Name == "CurrentStaminaNumberValue" then
+            if valObj.Value < 1 then valObj.Value = 1 end
+            table.insert(charConns, valObj.Changed:Connect(function(newVal)
+                if Alive and Config.InfStamina and newVal < 1 then
+                    valObj.Value = 1
+                end
+            end))
+        elseif valObj.Name == "StaminaVal" then
+            local function getMax()
+                return LocalPlayer:GetAttribute("IsHunter") and 150 or 100
+            end
+            local function refill()
+                local m = getMax()
+                if valObj.Value < m then
+                    TweenService:Create(valObj, TweenInfo.new(0.01), { Value = m }):Play()
+                    valObj.Value = m
+                end
+            end
+            refill()
+            table.insert(charConns, valObj.Changed:Connect(function(newVal)
+                if Alive and Config.InfStamina and newVal < getMax() then
+                    refill()
+                end
+            end))
+        end
+    end
+
+    local function bindChar(char)
+        disconnectList(charConns)
+        if not char then return end
+        for _, child in ipairs(char:GetChildren()) do
+            hookStaminaValue(child)
+        end
+        table.insert(charConns, char.ChildAdded:Connect(hookStaminaValue))
+    end
+
+    Lifecycle.Register("InfStamina", {
+        IsEnabled = function() return Config.InfStamina end,
+        IsRelevant = function(cg)
+            if cg == "HideAndSeek" then return true end
+            local c = LocalPlayer.Character
+            return c ~= nil and (c:FindFirstChild("StaminaVal") ~= nil or c:FindFirstChild("CurrentStaminaNumberValue") ~= nil)
+        end,
+        Start = function()
+            disconnectList(conns)
+            if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
+        end,
+        Stop = function()
+            disconnectList(charConns)
+            disconnectList(conns)
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 5: PENTATHLON — AUTO PENTATHLON ]
+-- ==============================================================================
+do
+    local DDAKJI_SEQ = {
+        { Power = 0.55, Offset = Vector2.new(0.35, -0.35) },
+        { Power = 0.78, Offset = Vector2.new(0.35, -0.35) },
+        { Power = 0.94, Offset = Vector2.new(0.35, -0.35) },
+        { Power = 0.55, Offset = Vector2.new(0, -0.35) },
+        { Power = 0.78, Offset = Vector2.new(0, 0) },
+        { Power = 0.55, Offset = Vector2.new(0, 0) }
+    }
+
+    local PentathlonClient, JegiClient = nil, nil
+    local origAddActiveGame, origRunServerGame, origJegiNew = nil, nil, nil
+    local hooked = false
+    local sendingInternal = false
+    local activeJegiSession = nil
+    local sessions = setmetatable({}, { __mode = "k" })
+
+    local function isMyTurn(gameObj)
+        local char = LocalPlayer.Character
+        return char ~= nil and gameObj ~= nil and (gameObj.CurrentPlayer == char or gameObj.CurrentPlayer == LocalPlayer)
+    end
+
+    local function bumpToken(session)
+        session.Token = (session.Token or 0) + 1
+        return session.Token
+    end
+
+    local function sendServerGame(gameObj, action, ...)
+        sendingInternal = true
+        local ok, err = pcall(origRunServerGame, gameObj, action, ...)
+        sendingInternal = false
+        if not ok then reportError("AutoPentathlon", err) end
+    end
+
+    local function getDdakjiAimPos(gameObj, partInfo, offsetV2)
+        local partCF = partInfo.CFrame
+        local partPos = partCF.Position
+        local charCF = gameObj.GetCharacterPosition and gameObj:GetCharacterPosition(1)
+        local lookVec = (charCF and charCF.LookVector) or partCF.LookVector
+        local tileCF = CFrame.lookAt(partPos, partPos + lookVec, Vector3.new(0, 1, 0))
+        local sx, sz = 1, 1
+        if typeof(partInfo.Size) == "Vector3" then
+            sx = math.clamp(partInfo.Size.X, 0.5, 2.0)
+            sz = math.clamp(partInfo.Size.Z, 0.5, 2.0)
+        end
+        local worldPos = tileCF:PointToWorldSpace(Vector3.new(offsetV2.X * sx, 0, offsetV2.Y * sz))
+        local map = Workspace:FindFirstChild("PentathlonMap")
+        if map then
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Include
+            params.FilterDescendantsInstances = { map }
+            local hit = Workspace:Raycast(worldPos + Vector3.new(0, 2, 0), Vector3.new(0, -4, 0), params)
+            if hit and hit.Position then return hit.Position end
+        end
+        return worldPos
+    end
+
+    local function solveDdakji(gameObj, session)
+        if not (Alive and Config.AutoPentathlon and isMyTurn(gameObj)) then return end
+        local partInfo = session.DdakjiPartInfo
+        if not (partInfo and partInfo.CFrame) then return end
+        local token = bumpToken(session)
+        task.delay(1.35, function()
+            if not (Alive and Config.AutoPentathlon) then return end
+            if session.Token ~= token or gameObj.Destroyed or not isMyTurn(gameObj) then return end
+            session.DdakjiAttempt = (session.DdakjiAttempt or 0) + 1
+            local attempt = DDAKJI_SEQ[((session.DdakjiAttempt - 1) % #DDAKJI_SEQ) + 1]
+            local aimPos = getDdakjiAimPos(gameObj, partInfo, attempt.Offset)
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local holder = pg and pg:FindFirstChild("OtherUIHolder")
+            local dUI = holder and holder:FindFirstChild("Ddakji")
+            if dUI and dUI:FindFirstChild("DdakjiPowerBar") then
+                dUI.DdakjiPowerBar.Visible = false
+            end
+            sendServerGame(gameObj, "Thrown", { Power = attempt.Power, Position = aimPos })
+        end)
+    end
+
+    local function solveFlyingStone(gameObj, session)
+        if not (Alive and Config.AutoPentathlon and isMyTurn(gameObj)) then return end
+        local stand = session.FlyingStand
+        if not stand then return end
+        local token = bumpToken(session)
+        task.delay(1.15, function()
+            if not (Alive and Config.AutoPentathlon) then return end
+            if session.Token ~= token or gameObj.Destroyed or not isMyTurn(gameObj) then return end
+            local char = gameObj.Players[2] or gameObj.CurrentPlayer or LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local targetPart = stand:FindFirstChild("Target") or stand.PrimaryPart
+            if not (hrp and targetPart) then return end
+            local origin = hrp.Position + Vector3.new(0, 1.5, 0)
+            local dir = CFrame.lookAt(hrp.Position, targetPart.Position, Vector3.new(0, 1, 0)).LookVector
+            sendServerGame(gameObj, "Thrown", { ThrowPower = "Perfect", Origin = origin, Direction = dir })
+        end)
+    end
+
+    local function solveGonggi(gameObj, session, data)
+        if not (Alive and Config.AutoPentathlon and isMyTurn(gameObj)) then return end
+        local partNames = data and data.PartNames
+        if type(partNames) ~= "table" or #partNames == 0 then return end
+        local token = bumpToken(session)
+        task.spawn(function()
+            for _, partName in ipairs(partNames) do
+                task.wait(0.35)
+                if not (Alive and Config.AutoPentathlon) then return end
+                if session.Token ~= token or gameObj.Destroyed or not isMyTurn(gameObj) then return end
+                sendServerGame(gameObj, "GotPiece", { Name = partName })
+            end
+            task.wait(0.15)
+            if not (Alive and Config.AutoPentathlon) then return end
+            if session.Token ~= token or gameObj.Destroyed or not isMyTurn(gameObj) then return end
+            sendServerGame(gameObj, "TimeSlowFinish")
+        end)
+    end
+
+    local function solveSpinningTopTie(gameObj, session)
+        if not (Alive and Config.AutoPentathlon and isMyTurn(gameObj)) then return end
+        local token = bumpToken(session)
+        task.delay(2.1, function()
+            if not (Alive and Config.AutoPentathlon) then return end
+            if session.Token ~= token or gameObj.Destroyed or not isMyTurn(gameObj) then return end
+            sendServerGame(gameObj, "Tied", {})
+        end)
+    end
+
+    local function solveSpinningTopAim(gameObj, session)
+        if not (Alive and Config.AutoPentathlon and isMyTurn(gameObj)) then return end
+        local token = bumpToken(session)
+        task.delay(5.15, function()
+            if not (Alive and Config.AutoPentathlon) then return end
+            if session.Token ~= token or gameObj.Destroyed or not isMyTurn(gameObj) then return end
+            sendServerGame(gameObj, "Thrown", {})
+        end)
+    end
+
+    local function hookGameInstance(gameObj)
+        local session = { GameObj = gameObj, Token = 0, ActiveMiniGame = nil, DdakjiPartInfo = nil, DdakjiAttempt = 0, FlyingStand = nil }
+        sessions[gameObj] = session
+
+        local origStart = gameObj.StartGame
+        gameObj.StartGame = function(self, gameName, data)
+            session.ActiveMiniGame = gameName
+            bumpToken(session)
+            if gameName == "Ddakji" and data and data.PartInfo and data.PartInfo.CFrame then
+                session.DdakjiPartInfo = data.PartInfo
+                session.DdakjiAttempt = 0
+            elseif gameName == "FlyingStone" and data and data.Stand then
+                session.FlyingStand = data.Stand
+            elseif gameName == "Jegi" then
+                activeJegiSession = session
+            end
+            local ret = origStart(self, gameName, data)
+            task.defer(function()
+                if not (Alive and Config.AutoPentathlon) or self.Destroyed then return end
+                if gameName == "Ddakji" then solveDdakji(self, session)
+                elseif gameName == "FlyingStone" then solveFlyingStone(self, session)
+                elseif gameName == "SpinningTop" then solveSpinningTopTie(self, session) end
+            end)
+            return ret
+        end
+
+        local origAttempt = gameObj.AttemptRequest
+        gameObj.AttemptRequest = function(self, req, data, ...)
+            local ret = origAttempt(self, req, data, ...)
+            if not (Alive and Config.AutoPentathlon) or self.Destroyed then return ret end
+            if req == "Reset" or req == "Win" or req == "WinCamera" then
+                bumpToken(session)
+                if activeJegiSession == session then activeJegiSession = nil end
+            elseif req == "SetPlayer" or req == "Restart" then
+                if session.ActiveMiniGame == "Jegi" then activeJegiSession = session end
+                task.defer(function()
+                    if not (Alive and Config.AutoPentathlon) or self.Destroyed then return end
+                    if session.ActiveMiniGame == "Ddakji" then solveDdakji(self, session)
+                    elseif session.ActiveMiniGame == "FlyingStone" then solveFlyingStone(self, session)
+                    elseif session.ActiveMiniGame == "SpinningTop" then solveSpinningTopTie(self, session) end
+                end)
+            elseif req == "TimeSlow" and session.ActiveMiniGame == "Gonggi" then
+                solveGonggi(self, session, data)
+            elseif req == "Aim" and session.ActiveMiniGame == "SpinningTop" then
+                solveSpinningTopAim(self, session)
+            end
+            return ret
+        end
+
+        local origEnd = gameObj.EndMiniGame
+        gameObj.EndMiniGame = function(self, ...)
+            bumpToken(session)
+            session.ActiveMiniGame = nil
+            if activeJegiSession == session then activeJegiSession = nil end
+            return origEnd(self, ...)
+        end
+
+        local origDestroy = gameObj.Destroy
+        gameObj.Destroy = function(self, ...)
+            bumpToken(session)
+            if activeJegiSession == session then activeJegiSession = nil end
+            return origDestroy(self, ...)
+        end
+    end
+
+    local function installHooks()
+        if hooked then return end
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local games = mods and mods:FindFirstChild("Games")
+        local pMod = games and games:FindFirstChild("PentathlonClient")
+        local jMod = mods and mods:FindFirstChild("JegiClient")
+        if not (pMod and jMod) then return end
+
+        local okP, pc = safeCall("AutoPentathlon.RequirePent", require, pMod)
+        local okJ, jc = safeCall("AutoPentathlon.RequireJegi", require, jMod)
+        if not (okP and okJ) then return end
+
+        PentathlonClient, JegiClient = pc, jc
+        origAddActiveGame = pc.AddActiveGame
+        origRunServerGame = pc.RunServerGame
+        origJegiNew = jc.new
+
+        pc.RunServerGame = function(gameObj, action, ...)
+            if not sendingInternal and Alive and Config.AutoPentathlon and isMyTurn(gameObj) then
+                local session = sessions[gameObj]
+                if session and session.ActiveMiniGame then return end
+            end
+            return origRunServerGame(gameObj, action, ...)
+        end
+
+        pc.AddActiveGame = function(...)
+            local gameObj = origAddActiveGame(...)
+            if gameObj then hookGameInstance(gameObj) end
+            return gameObj
+        end
+
+        jc.new = function(char, ...)
+            local jegiObj = origJegiNew(char, ...)
+            if Alive and Config.AutoPentathlon and jegiObj and char == LocalPlayer.Character then
+                task.defer(function()
+                    if not (Alive and Config.AutoPentathlon) then return end
+                    local kickFn = jegiObj.KickCall
+                    if type(kickFn) ~= "function" then return end
+                    jegiObj.FailCall = function() end
+                    local session = activeJegiSession
+                    local token = session and session.Token
+                    task.wait(0.6)
+                    for _ = 1, 7 do
+                        if not (Alive and Config.AutoPentathlon) then break end
+                        if session and (session.Token ~= token or session.GameObj.Destroyed or not isMyTurn(session.GameObj)) then break end
+                        if jegiObj.Anims and jegiObj.Anims.Kick then pcall(function() jegiObj.Anims.Kick:Play() end) end
+                        if jegiObj.ObjectAnims and jegiObj.ObjectAnims.Kick then pcall(function() jegiObj.ObjectAnims.Kick:Play() end) end
+                        sendingInternal = true
+                        safeCall("AutoPentathlon.JegiKick", kickFn)
+                        sendingInternal = false
+                        task.wait(0.72)
+                    end
+                end)
+            end
+            return jegiObj
+        end
+        hooked = true
+    end
+
+    local function restoreHooks()
+        if hooked then
+            if PentathlonClient then
+                if origAddActiveGame then PentathlonClient.AddActiveGame = origAddActiveGame end
+                if origRunServerGame then PentathlonClient.RunServerGame = origRunServerGame end
+            end
+            if JegiClient and origJegiNew then
+                JegiClient.new = origJegiNew
+            end
+        end
+        hooked = false
+        sendingInternal = false
+        activeJegiSession = nil
+        for _, s in pairs(sessions) do bumpToken(s) end
+    end
+
+    Lifecycle.Register("AutoPentathlon", {
+        IsEnabled = function() return Config.AutoPentathlon end,
+        IsRelevant = function(cg)
+            return cg == "Pentathlon" or Workspace:FindFirstChild("PentathlonMap") ~= nil
+        end,
+        Start = installHooks,
+        Stop = restoreHooks
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 6: JUMP ROPE — ANTI ROPE HIT ]
+-- ==============================================================================
+do
+    local conns = {}
+    local charConns = {}
+
+    local function ensureJumpState(char)
+        if not (Alive and Config.AntiRopeHit and char and char.Parent) then return end
+        if not char:GetAttribute("JumpRopeZone") then return end
+        if not char:FindFirstChild("JumpRopeJumped") then
+            local tag = Instance.new("Folder")
+            tag.Name = "JumpRopeJumped"
+            tag.Parent = char
+        end
+        local bal = char:FindFirstChild("OkToBalance")
+        if bal then bal:Destroy() end
+    end
+
+    local function removeJumpTag(char)
+        local tag = char and char:FindFirstChild("JumpRopeJumped")
+        if tag then tag:Destroy() end
+    end
+
+    local function bindChar(char)
+        disconnectList(charConns)
+        if not char then return end
+        ensureJumpState(char)
+        table.insert(charConns, char:GetAttributeChangedSignal("JumpRopeZone"):Connect(function()
+            if char:GetAttribute("JumpRopeZone") then ensureJumpState(char) else removeJumpTag(char) end
+        end))
+        table.insert(charConns, char.ChildRemoved:Connect(function(child)
+            if child.Name == "JumpRopeJumped" and Alive and Config.AntiRopeHit and char:GetAttribute("JumpRopeZone") then
+                task.defer(ensureJumpState, char)
+            end
+        end))
+        table.insert(charConns, char.ChildAdded:Connect(function(child)
+            if child.Name == "OkToBalance" and Alive and Config.AntiRopeHit and char:GetAttribute("JumpRopeZone") then
+                task.defer(function() if child and child.Parent then child:Destroy() end end)
+            end
+        end))
+    end
+
+    Lifecycle.Register("AntiRopeHit", {
+        IsEnabled = function() return Config.AntiRopeHit end,
+        IsRelevant = function(cg)
+            local c = LocalPlayer.Character
+            return cg == "JumpRope" or (c ~= nil and c:GetAttribute("JumpRopeZone") ~= nil)
+        end,
+        Start = function()
+            disconnectList(conns)
+            if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
+        end,
+        Stop = function()
+            disconnectList(charConns)
+            disconnectList(conns)
+            removeJumpTag(LocalPlayer.Character)
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 7: GLASS BRIDGE — GLASS BRIDGE ESP ]
+-- ==============================================================================
+do
+    local SAFE_COLOR = Color3.fromRGB(45, 220, 110)
+    local BREAK_COLOR = Color3.fromRGB(235, 55, 55)
+    local highlights = {}
+    local conns = {}
+    local bridgeConns = {}
+
+    local function clearHighlights()
+        for part, hl in pairs(highlights) do
+            if hl and hl.Parent then hl:Destroy() end
+            highlights[part] = nil
+        end
+    end
+
+    local function isPanelBreakable(primary)
+        if not primary:GetAttribute("exploitingisevil") then return false end
+        if Workspace:GetAttribute("GlassBridgePityEnabled") then
+            return primary:GetAttribute("ActuallyKilling") == true
+        end
+        return true
+    end
+
+    local function updatePanel(panelModel)
+        if not (Alive and Config.GlassBridgeEsp and panelModel and panelModel:IsA("Model")) then return end
+        local primary = panelModel.PrimaryPart or panelModel:FindFirstChild("glasspart")
+        if not (primary and primary:IsA("BasePart")) then return end
+        local hl = highlights[primary]
+        if not (hl and hl.Parent) then
+            hl = Instance.new("Highlight")
+            hl.Name = "SlasherGlassESP"
+            hl.Adornee = panelModel
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = primary
+            highlights[primary] = hl
+        end
+        local color = isPanelBreakable(primary) and BREAK_COLOR or SAFE_COLOR
+        hl.FillColor = color
+        hl.OutlineColor = color
+        hl.FillTransparency = 0.45
+        hl.OutlineTransparency = 0
+    end
+
+    local function hookPanel(panelModel)
+        if not (panelModel and panelModel:IsA("Model")) then return end
+        local function refresh() updatePanel(panelModel) end
+        refresh()
+        local primary = panelModel.PrimaryPart or panelModel:FindFirstChild("glasspart")
+        if primary then
+            table.insert(bridgeConns, primary:GetAttributeChangedSignal("exploitingisevil"):Connect(refresh))
+            table.insert(bridgeConns, primary:GetAttributeChangedSignal("ActuallyKilling"):Connect(refresh))
+        else
+            table.insert(bridgeConns, panelModel:GetPropertyChangedSignal("PrimaryPart"):Connect(function()
+                local np = panelModel.PrimaryPart
+                if np then
+                    refresh()
+                    table.insert(bridgeConns, np:GetAttributeChangedSignal("exploitingisevil"):Connect(refresh))
+                    table.insert(bridgeConns, np:GetAttributeChangedSignal("ActuallyKilling"):Connect(refresh))
+                end
+            end))
+        end
+    end
+
+    local function bindBridge(bridgeFolder)
+        disconnectList(bridgeConns)
+        clearHighlights()
+        if not bridgeFolder then return end
+        local holder = bridgeFolder:FindFirstChild("GlassHolder") or bridgeFolder:WaitForChild("GlassHolder", 10)
+        if not holder then return end
+        for _, row in ipairs(holder:GetChildren()) do
+            for _, panel in ipairs(row:GetChildren()) do hookPanel(panel) end
+            table.insert(bridgeConns, row.ChildAdded:Connect(hookPanel))
+        end
+        table.insert(bridgeConns, holder.ChildAdded:Connect(function(row)
+            task.defer(function()
+                for _, panel in ipairs(row:GetChildren()) do hookPanel(panel) end
+                table.insert(bridgeConns, row.ChildAdded:Connect(hookPanel))
+            end)
+        end))
+        table.insert(bridgeConns, Workspace:GetAttributeChangedSignal("GlassBridgePityEnabled"):Connect(function()
+            for primary in pairs(highlights) do
+                if primary and primary.Parent then updatePanel(primary.Parent) end
+            end
+        end))
+    end
+
+    Lifecycle.Register("GlassBridgeESP", {
+        IsEnabled = function() return Config.GlassBridgeEsp end,
+        IsRelevant = function(cg)
+            return cg == "GlassBridge" or Workspace:FindFirstChild("GlassBridge") ~= nil
+        end,
+        Start = function()
+            disconnectList(conns)
+            local existing = Workspace:FindFirstChild("GlassBridge")
+            if existing then bindBridge(existing) end
+            table.insert(conns, Workspace.ChildAdded:Connect(function(c)
+                if c.Name == "GlassBridge" then bindBridge(c) end
+            end))
+            table.insert(conns, Workspace.ChildRemoved:Connect(function(c)
+                if c.Name == "GlassBridge" then disconnectList(bridgeConns); clearHighlights() end
+            end))
+        end,
+        Stop = function()
+            disconnectList(bridgeConns)
+            disconnectList(conns)
+            clearHighlights()
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 8: SKY SQUID GAME — AUTO POLE AIM (ZERO-IDLE RENDERSTEP) ]
+-- ==============================================================================
+do
+    local STEP_NAME = "SlasherSkySquidPoleAim"
+    local MAX_DIST, PREDICTION, EXTRA_HOLD, FALLBACK_DUR = 95, 0.14, 0.08, 1.8
+    local activeTrack, lockUntil, lockedTarget, savedZoom = nil, 0, nil, 10
+    local stepBound = false
+    local poleThrowAnimId = nil
+    local conns, charConns = {}, {}
+
+    local camRayParams = RaycastParams.new()
+    camRayParams.FilterType = Enum.RaycastFilterType.Exclude
+    camRayParams.IgnoreWater = true
+
+    pcall(function()
+        local anim = ReplicatedStorage:FindFirstChild("Animations")
+        anim = anim and anim:FindFirstChild("Abilities")
+        anim = anim and anim:FindFirstChild("FightBack")
+        anim = anim and anim:FindFirstChild("PoleThrow")
+        if anim and anim:IsA("Animation") then poleThrowAnimId = anim.AnimationId end
+    end)
+
+    local function unbindStep()
+        if stepBound then
+            pcall(RunService.UnbindFromRenderStep, RunService, STEP_NAME)
+            stepBound = false
+        end
+    end
+
+    local function clearLock()
+        activeTrack, lockUntil, lockedTarget = nil, 0, nil
+        unbindStep()
+    end
+
+    local function isValidTarget(model, myChar)
+        if not (model and model ~= myChar and model:IsA("Model")) or model:FindFirstChild("Dead") then return false end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        return hum ~= nil and hum.Health > 0 and model:FindFirstChild("HumanoidRootPart") ~= nil
+    end
+
+    local function getNearestTarget(myChar, myHRP)
+        local live = Workspace:FindFirstChild("Live")
+        if not live then return nil end
+        local closestHRP, closestDist = nil, MAX_DIST
+        for _, model in ipairs(live:GetChildren()) do
+            if isValidTarget(model, myChar) then
+                local hrp = model:FindFirstChild("HumanoidRootPart")
+                local dist = (hrp.Position - myHRP.Position).Magnitude
+                if dist < closestDist then closestDist, closestHRP = dist, hrp end
+            end
+        end
+        return closestHRP
+    end
+
+    local function onRenderStep()
+        if not (Alive and Config.AutoPoleAim) then clearLock(); return end
+        local isThrowing = (activeTrack and activeTrack.IsPlaying) or (os.clock() < lockUntil)
+        if not isThrowing then clearLock(); return end
+
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not (char and hrp) or char:FindFirstChild("Dead") then clearLock(); return end
+
+        local target = lockedTarget
+        if not (target and target.Parent and isValidTarget(target.Parent, char)) then
+            target = getNearestTarget(char, hrp)
+            lockedTarget = target
+        end
+        if not target then return end
+
+        local vel = target.AssemblyLinearVelocity
+        local aimPos = target.Position + Vector3.new(vel.X, vel.Y * 0.35, vel.Z) * PREDICTION
+        local flatTarget = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
+        if (flatTarget - hrp.Position).Magnitude > 0.1 then
+            hrp.CFrame = CFrame.lookAt(hrp.Position, flatTarget)
+        end
+
+        local cam = Workspace.CurrentCamera
+        if cam and cam.CameraType ~= Enum.CameraType.Scriptable then
+            local pivot = hrp.Position + Vector3.new(0, 2.0, 0)
+            local toTarget = aimPos - pivot
+            if toTarget.Magnitude > 0.1 then
+                local dir = toTarget.Unit
+                local desiredPos = pivot - dir * (savedZoom or 10)
+                local filter = { char }
+                local live = Workspace:FindFirstChild("Live")
+                local effects = Workspace:FindFirstChild("Effects")
+                if live then table.insert(filter, live) end
+                if effects then table.insert(filter, effects) end
+                camRayParams.FilterDescendantsInstances = filter
+                local hit = Workspace:Raycast(pivot, desiredPos - pivot, camRayParams)
+                if hit then desiredPos = hit.Position + dir * 0.6 end
+                cam.CFrame = CFrame.lookAt(desiredPos, aimPos)
+            end
+        end
+    end
+
+    local function bindStep()
+        if stepBound then return end
+        pcall(RunService.UnbindFromRenderStep, RunService, STEP_NAME)
+        RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, onRenderStep)
+        stepBound = true
+    end
+
+    local function bindChar(char)
+        disconnectList(charConns)
+        clearLock()
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
+        local animator = hum and (hum:FindFirstChildOfClass("Animator") or hum)
+        if not animator then return end
+        table.insert(charConns, hum.Died:Connect(clearLock))
+        table.insert(charConns, animator.AnimationPlayed:Connect(function(track)
+            if not (Alive and Config.AutoPoleAim) then return end
+            local anim = track and track.Animation
+            if not anim then return end
+            local isPole = (poleThrowAnimId and anim.AnimationId == poleThrowAnimId) or (anim.Name == "PoleThrow")
+            if isPole then
+                local hrp = char:FindFirstChild("HumanoidRootPart")
+                local target = hrp and getNearestTarget(char, hrp)
+                if target then
+                    local cam = Workspace.CurrentCamera
+                    if cam and hrp then
+                        savedZoom = math.clamp((cam.CFrame.Position - hrp.Position).Magnitude, 6, 15)
+                    end
+                    activeTrack = track
+                    lockedTarget = target
+                    local animLen = (track.Length and track.Length > 0) and track.Length or FALLBACK_DUR
+                    lockUntil = os.clock() + animLen + EXTRA_HOLD
+                    bindStep()
+                    track.Stopped:Once(function()
+                        if activeTrack == track then
+                            task.delay(EXTRA_HOLD, function()
+                                if activeTrack == track then clearLock() end
+                            end)
+                        end
+                    end)
+                end
+            end
+        end))
+    end
+
+    Lifecycle.Register("AutoPoleAim", {
+        IsEnabled = function() return Config.AutoPoleAim end,
+        IsRelevant = function(cg)
+            return cg == "SkySquidGame" or cg == ""
+        end,
+        Start = function()
+            disconnectList(conns)
+            if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
+        end,
+        Stop = function()
+            disconnectList(charConns)
+            disconnectList(conns)
+            clearLock()
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 9: UTILITIES -> PLAYER — UNIVERSAL QTE ]
+-- ==============================================================================
+do
+    local conns, guiConns = {}, {}
+    local SharedFunctions, HBGQTE, origSetUpButton = nil, nil, nil
+    local hooked = false
+    local vim = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
+
+    local GONGGI_KEYS = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four }
+
+    local function isMobileClient()
+        if SharedFunctions and type(SharedFunctions.IsMobile) == "function" then
+            local ok, res = pcall(SharedFunctions.IsMobile)
+            if ok then return res == true end
+        end
+        return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+    end
+
+    local function fireSig(signal, ...)
+        if type(firesignal) == "function" then pcall(firesignal, signal, ...); return true end
+        if type(getconnections) == "function" then
+            for _, c in ipairs(getconnections(signal)) do
+                if c.Function then task.spawn(c.Function, ...) end
+            end
+            return true
+        end
+        return false
+    end
+
+    local function nativeTouchTap(x, y)
+        local cam = Workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        local pos = Vector3.new(x or (vp.X * 0.5), y or (vp.Y * 0.5), 0)
+        if vim and type(vim.SendTouchEvent) == "function" then
+            pcall(function()
+                vim:SendTouchEvent(1, 0, pos.X, pos.Y)
+                task.defer(function() vim:SendTouchEvent(1, 2, pos.X, pos.Y) end)
+            end)
+            return
+        end
+        local ft = { UserInputType = Enum.UserInputType.Touch, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = pos }
+        fireSig(UserInputService.InputBegan, ft, false)
+        task.defer(function() ft.UserInputState = Enum.UserInputState.End; fireSig(UserInputService.InputEnded, ft, false) end)
+    end
+
+    local function nativePCKey(keyCode)
+        if vim then
+            pcall(function()
+                vim:SendKeyEvent(true, keyCode, false, game)
+                task.defer(function() vim:SendKeyEvent(false, keyCode, false, game) end)
+            end)
+            return
+        end
+        fireSig(UserInputService.InputBegan, { UserInputType = Enum.UserInputType.Keyboard, UserInputState = Enum.UserInputState.Begin, KeyCode = keyCode, Position = Vector3.zero }, false)
+    end
+
+    local function nativeScreenTap()
+        if isMobileClient() then nativeTouchTap(); return end
+        if vim then
+            pcall(function()
+                vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+                task.defer(function() vim:SendMouseButtonEvent(0, 0, 0, false, game, 0) end)
+            end)
+            return
+        end
+        fireSig(UserInputService.InputBegan, { UserInputType = Enum.UserInputType.MouseButton1, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.zero }, false)
+    end
+
+    local function tapLeftOrRight(side)
+        if isMobileClient() then
+            local cam = Workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+            nativeTouchTap((side == "Left") and (vp.X * 0.25) or (vp.X * 0.75), vp.Y * 0.5)
+        else
+            nativePCKey((side == "Left") and Enum.KeyCode.A or Enum.KeyCode.D)
+        end
+    end
+
+    local function pentFallbackAllowed()
+        return Alive and Config.UniversalQTE and not Config.AutoPentathlon
+    end
+
+    local function hookGonggi(ui)
+        local qteScreen = ui:WaitForChild("QTEScreen", 5)
+        if not qteScreen then return end
+        local solving = false
+        local function solve()
+            if solving or not (pentFallbackAllowed() and qteScreen.Visible) then return end
+            solving = true
+            task.wait(0.12)
+            local mb = qteScreen:FindFirstChild("MainBar")
+            local contents = mb and mb:FindFirstChild("ButtonContents")
+            local inner = contents and contents:FindFirstChild("Inner")
+            local mobileButtons = ui:FindFirstChild("MobileButtons")
+            if inner then
+                local items = {}
+                for _, ch in ipairs(inner:GetChildren()) do
+                    if ch:IsA("ImageLabel") and ch.Visible then table.insert(items, ch) end
+                end
+                table.sort(items, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+                for _, item in ipairs(items) do
+                    if not (pentFallbackAllowed() and qteScreen.Visible and ui.Parent) then break end
+                    local idx = item:GetAttribute("InputType") or 1
+                    if isMobileClient() and mobileButtons then
+                        local btn = mobileButtons:FindFirstChild(tostring(idx))
+                        if btn and btn:IsA("GuiButton") then fireSig(btn.MouseButton1Click) end
+                    elseif GONGGI_KEYS[idx] then
+                        nativePCKey(GONGGI_KEYS[idx])
+                    end
+                    task.wait(0.09)
+                end
+            end
+            solving = false
+        end
+        table.insert(guiConns, qteScreen:GetPropertyChangedSignal("Visible"):Connect(solve))
+        if qteScreen.Visible then task.spawn(solve) end
+    end
+
+    local function hookFlyingStone(ui)
+        local slider = ui:WaitForChild("SliderMinigame", 5)
+        local mb = slider and slider:WaitForChild("MainBar", 5)
+        local mover = mb and mb:WaitForChild("PlayerMover", 5)
+        if not (slider and mover) then return end
+        local fired = false
+        local c
+        c = RunService.RenderStepped:Connect(function()
+            if not (ui and ui.Parent) then if c then c:Disconnect() end; return end
+            if not (pentFallbackAllowed() and slider.Visible) then fired = false; return end
+            if not fired and math.abs(mover.Position.X.Scale - 0.5) <= 0.014 then
+                fired = true
+                nativeScreenTap()
+            end
+        end)
+        table.insert(guiConns, c)
+    end
+
+    local function hookSpinningTop(ui)
+        local spinCircle = ui:WaitForChild("SpinCircle", 5)
+        local slider = ui:WaitForChild("SliderMinigame", 5)
+        if spinCircle then
+            local spinning = false
+            local function runSpin()
+                if spinning or not (pentFallbackAllowed() and spinCircle.Visible) then return end
+                spinning = true
+                local mc = spinCircle:FindFirstChild("MainCircle")
+                if mc and vim then
+                    local mobile = isMobileClient()
+                    local angle, holding = 0, false
+                    while pentFallbackAllowed() and spinCircle.Parent and spinCircle.Visible do
+                        local pos, size = mc.AbsolutePosition, mc.AbsoluteSize
+                        local cx, cy = pos.X + size.X * 0.5, pos.Y + size.Y * 0.5
+                        local r = math.min(size.X, size.Y) * 0.3
+                        local mx, my = cx + math.cos(angle) * r, cy + math.sin(angle) * r
+                        pcall(function()
+                            if mobile and type(vim.SendTouchEvent) == "function" then
+                                if not holding then holding = true; vim:SendTouchEvent(1, 0, mx, my)
+                                else vim:SendTouchEvent(1, 1, mx, my) end
+                            else
+                                vim:SendMouseMoveEvent(mx, my, game)
+                                if not holding then holding = true; vim:SendMouseButtonEvent(mx, my, 0, true, game, 0) end
+                            end
+                        end)
+                        angle += 0.45
+                        RunService.RenderStepped:Wait()
+                    end
+                    if holding then
+                        pcall(function()
+                            if mobile and type(vim.SendTouchEvent) == "function" then vim:SendTouchEvent(1, 2, 0, 0)
+                            else vim:SendMouseButtonEvent(0, 0, 0, false, game, 0) end
+                        end)
+                    end
+                end
+                spinning = false
+            end
+            table.insert(guiConns, spinCircle:GetPropertyChangedSignal("Visible"):Connect(runSpin))
+            if spinCircle.Visible then task.spawn(runSpin) end
+        end
+        if slider then
+            local mb = slider:FindFirstChild("MainBar")
+            local mover = mb and mb:FindFirstChild("PlayerMover")
+            if mover then
+                local lastTap = 0
+                local c
+                c = RunService.RenderStepped:Connect(function()
+                    if not (ui and ui.Parent) then if c then c:Disconnect() end; return end
+                    if not (pentFallbackAllowed() and slider.Visible) then return end
+                    if os.clock() - lastTap < 0.06 then return end
+                    local x = mover.Position.X.Scale
+                    if x < 0.48 then lastTap = os.clock(); tapLeftOrRight("Right")
+                    elseif x > 0.52 then lastTap = os.clock(); tapLeftOrRight("Left") end
+                end)
+                table.insert(guiConns, c)
+            end
+        end
+    end
+
+    local function hookSurgeryRhythm(ui)
+        local frame = ui:WaitForChild("RhythmGameFrame", 5)
+        local clipper = frame and frame:WaitForChild("Clipper", 5)
+        if not clipper then return end
+        local hitNotes = setmetatable({}, { __mode = "k" })
+        local c
+        c = RunService.RenderStepped:Connect(function()
+            if not (ui and ui.Parent) then if c then c:Disconnect() end; return end
+            if not (Alive and Config.UniversalQTE) then return end
+            for _, note in ipairs(clipper:GetChildren()) do
+                if note:IsA("GuiObject") and note.Visible and not hitNotes[note] then
+                    local x = note.Position.X.Scale
+                    if x <= 0.17 and x >= 0.09 then
+                        hitNotes[note] = true
+                        nativeScreenTap()
+                        break
+                    end
+                end
+            end
+        end)
+        table.insert(guiConns, c)
+    end
+
+    local function hookJumpRopeBalance(mainGui)
+        if not (mainGui:FindFirstChild("WarningLabel") and mainGui:FindFirstChild("Indicator")) then return end
+        task.spawn(function()
+            task.wait(0.05)
+            while Alive and Config.UniversalQTE and mainGui and mainGui.Parent do
+                local warning = mainGui:FindFirstChild("WarningLabel")
+                local text = (warning and warning:IsA("TextLabel") and warning.Text:upper()) or ""
+                local side = nil
+                if text:find(">A<", 1, true) or text:find("LEFT", 1, true) then side = "Left"
+                elseif text:find(">D<", 1, true) or text:find("RIGHT", 1, true) then side = "Right"
+                else
+                    local ind = mainGui:FindFirstChild("Indicator")
+                    if ind and ind:IsA("GuiObject") then
+                        side = (ind.Position.X.Scale >= 0.5) and "Left" or "Right"
+                    end
+                end
+                if side then tapLeftOrRight(side) end
+                task.wait(0.08)
+            end
+        end)
+    end
+
+    local function watchContainer(container)
+        if not container then return end
+        local function inspect(child)
+            if child.Name == "Gonggi" then task.spawn(hookGonggi, child)
+            elseif child.Name == "FlyingStone" then task.spawn(hookFlyingStone, child)
+            elseif child.Name == "SpinningTop" then task.spawn(hookSpinningTop, child)
+            elseif child.Name == "SurgeryRhythm" then task.spawn(hookSurgeryRhythm, child)
+            elseif child.Name == "Main" and child:FindFirstChild("WarningLabel") then hookJumpRopeBalance(child) end
+        end
+        for _, ch in ipairs(container:GetChildren()) do inspect(ch) end
+        table.insert(conns, container.ChildAdded:Connect(inspect))
+    end
+
+    Lifecycle.Register("UniversalQTE", {
+        IsEnabled = function() return Config.UniversalQTE end,
+        Start = function()
+            disconnectList(conns)
+            disconnectList(guiConns)
+            local mods = ReplicatedStorage:FindFirstChild("Modules")
+            if mods then
+                local sfMod = mods:FindFirstChild("SharedFunctions")
+                if sfMod and not SharedFunctions then
+                    local ok, sf = safeCall("UniversalQTE.SF", require, sfMod)
+                    if ok then SharedFunctions = sf end
+                end
+                local qteMod = mods:FindFirstChild("HBGQTE")
+                if qteMod and not hooked then
+                    local ok, qte = safeCall("UniversalQTE.HBGQTE", require, qteMod)
+                    if ok and type(qte) == "table" and type(qte.SetUpButton) == "function" then
+                        HBGQTE = qte
+                        origSetUpButton = qte.SetUpButton
+                        qte.SetUpButton = function(duration, keyName, isConsole, data)
+                            origSetUpButton(duration, keyName, isConsole, data)
+                            if not (Alive and Config.UniversalQTE) then return end
+                            local entry = HBGQTE.ActiveButtons[keyName]
+                            if not entry then return end
+                            local greenStart = (duration or 2) / 2.15
+                            local maxWindow = (duration or 2) / 1.75
+                            local waitTime = math.min(greenStart + 0.03, maxWindow - 0.03)
+                            task.delay(math.max(waitTime, 0.01), function()
+                                if not (Alive and Config.UniversalQTE) then return end
+                                local current = HBGQTE.ActiveButtons[keyName]
+                                if current == entry and entry.Inner and entry.Inner.Parent and not entry.Inner:GetAttribute("Failed") then
+                                    HBGQTE.ActiveButtons[keyName] = nil
+                                    HBGQTE.Pressed(false, entry)
+                                end
+                            end)
+                        end
+                        hooked = true
+                    end
+                end
+            end
+            local pg = LocalPlayer:WaitForChild("PlayerGui")
+            for _, fname in ipairs({ "ImpactFrames", "OtherUIHolder", "UIHolderScreenInset" }) do
+                local f = pg:FindFirstChild(fname)
+                if f then watchContainer(f) end
+            end
+            table.insert(conns, pg.ChildAdded:Connect(function(ch)
+                if ch.Name == "ImpactFrames" or ch.Name == "OtherUIHolder" or ch.Name == "UIHolderScreenInset" then
+                    watchContainer(ch)
+                end
+            end))
+        end,
+        Stop = function()
+            disconnectList(guiConns)
+            disconnectList(conns)
+            if hooked and HBGQTE and origSetUpButton then
+                HBGQTE.SetUpButton = origSetUpButton
+            end
+            hooked = false
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 10: UTILITIES -> PLAYER — AUTO SHOOT (ADAPTIVE THEME FOV) ]
+-- ==============================================================================
+local AutoShootController = {}
+do
+    local BODY_PARTS = {
+        { Label = "Head", Candidates = { "Head" } },
+        { Label = "Torso", Candidates = { "Torso", "UpperTorso", "HumanoidRootPart" } },
+        { Label = "RightHand", Candidates = { "RightHand", "Right Arm", "RightLowerArm" } },
+        { Label = "LeftHand", Candidates = { "LeftHand", "Left Arm", "LeftLowerArm" } },
+        { Label = "LeftLeg", Candidates = { "LeftLeg", "Left Leg", "LeftLowerLeg" } },
+        { Label = "RightLeg", Candidates = { "RightLeg", "Right Leg", "RightLowerLeg" } }
+    }
+
+    local partIndex = 1
+    local notifToken = 0
+    local activeFadeTween = nil
+    local conns = {}
+    local trackedModels = {}
+    local loopToken = 0
+    local GunFunctions, GunsFolder, CombatModule, okCombat = nil, nil, nil, false
+
+    local fovGui, fovCircle, fovStroke, partLabel = nil, nil, nil, nil
+
+    local function getThemeAccent()
+        if Window and type(Window.GetActiveTheme) == "function" then
+            local ok, t = pcall(Window.GetActiveTheme, Window)
+            if ok and type(t) == "table" and typeof(t.Accent) == "Color3" then
+                return t.Accent
+            end
+        end
+        return Color3.fromRGB(255, 255, 255)
+    end
+
+    local function ensureOverlay()
+        if fovGui and fovGui.Parent then return end
+        fovGui = Instance.new("ScreenGui")
+        fovGui.Name = randomName()
+        fovGui.ResetOnSpawn = false
+        fovGui.IgnoreGuiInset = true
+        fovGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        if type(syn) == "table" and type(syn.protect_gui) == "function" then
+            pcall(syn.protect_gui, fovGui)
+        end
+        fovGui.Parent = getHiddenParent()
+
+        fovCircle = Instance.new("Frame")
+        fovCircle.Name = randomName()
+        fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+        fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
+        fovCircle.BackgroundTransparency = 1
+        fovCircle.Visible = false
+        fovCircle.Parent = fovGui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = fovCircle
+
+        fovStroke = Instance.new("UIStroke")
+        fovStroke.Color = getThemeAccent()
+        fovStroke.Thickness = 1.2
+        fovStroke.Transparency = 0.35
+        fovStroke.Parent = fovCircle
+
+        partLabel = Instance.new("TextLabel")
+        partLabel.Name = randomName()
+        partLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+        partLabel.Position = UDim2.new(0.5, 0, 0.5, 36)
+        partLabel.Size = UDim2.fromOffset(220, 30)
+        partLabel.BackgroundTransparency = 1
+        partLabel.Text = ""
+        partLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+        partLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        partLabel.Font = Enum.Font.GothamBold
+        partLabel.TextSize = 18
+        partLabel.TextTransparency = 1
+        partLabel.TextStrokeTransparency = 1
+        partLabel.Parent = fovGui
+    end
+
+    local function showBodyPartBanner(text)
+        ensureOverlay()
+        notifToken += 1
+        local token = notifToken
+        if activeFadeTween then
+            pcall(function() activeFadeTween:Cancel() end)
+            activeFadeTween = nil
+        end
+        partLabel.Text = text
+        partLabel.TextColor3 = getThemeAccent()
+        partLabel.TextTransparency = 0
+        partLabel.TextStrokeTransparency = 0.25
+        task.delay(0.65, function()
+            if notifToken ~= token or not (partLabel and partLabel.Parent) then return end
+            activeFadeTween = TweenService:Create(
+                partLabel,
+                TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                { TextTransparency = 1, TextStrokeTransparency = 1 }
+            )
+            activeFadeTween:Play()
+        end)
+    end
+
+    function AutoShootController.CycleBodyPart()
+        partIndex = (partIndex % #BODY_PARTS) + 1
+        local label = BODY_PARTS[partIndex].Label
+        showBodyPartBanner("Target: " .. label)
+        return label
+    end
+
+    function AutoShootController.SyncThemeColor(themePalette)
+        if fovStroke and fovStroke.Parent then
+            local accent = (type(themePalette) == "table" and typeof(themePalette.Accent) == "Color3")
+                and themePalette.Accent or getThemeAccent()
+            fovStroke.Color = accent
+        end
+    end
+
+    function AutoShootController.UpdateFOVSize(radius)
+        Config.AutoShootFOV = math.clamp(tonumber(radius) or 150, 25, 600)
+        if fovCircle and fovCircle.Parent then
+            fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
+        end
+    end
+
+    local function registerHumanoid(inst)
+        if inst:IsA("Humanoid") then
+            local m = inst.Parent
+            if m and m:IsA("Model") then trackedModels[m] = inst end
+        elseif inst:IsA("Model") then
+            local h = inst:FindFirstChildOfClass("Humanoid")
+            if h then trackedModels[inst] = h end
+        end
+    end
+
+    local function unregisterInstance(inst)
+        if trackedModels[inst] then
+            trackedModels[inst] = nil
+        elseif inst:IsA("Humanoid") and inst.Parent and trackedModels[inst.Parent] == inst then
+            trackedModels[inst.Parent] = nil
+        end
+    end
+
+    local function getEquippedGunModel(char)
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:IsA("Model") and ch:GetAttribute("IsGunModel") then return ch end
+        end
+        return nil
+    end
+
+    local function resolveBodyPart(model)
+        local entry = BODY_PARTS[partIndex] or BODY_PARTS[1]
+        for _, pname in ipairs(entry.Candidates) do
+            local found = model:FindFirstChild(pname)
+            if found and found:IsA("BasePart") then return found end
+        end
+        return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+    end
+
+    local function canDamageTarget(myChar, model, hum, gunModel)
+        if not model or model == myChar or not model:IsA("Model") then return false end
+        if model:FindFirstChild("Dead")
+            or model:FindFirstChild("IFrame")
+            or model:FindFirstChild("SafeRedLightGreenLight")
+            or model:FindFirstChildOfClass("ForceField")
+            or model:GetAttribute("PeabertSpawning") then
+            return false
+        end
+        if not hum or not hum.Parent or hum.Health <= 0 or hum.MaxHealth <= 0 then return false end
+
+        local targetPlr = Players:GetPlayerFromCharacter(model)
+        if okCombat and CombatModule and type(CombatModule.Classify) == "function" then
+            local ok, res = pcall(CombatModule.Classify, myChar, model, "Gun")
+            if ok then
+                if res == false then return false
+                elseif res == true then return true end
+            end
+        end
+
+        local isGuard = LocalPlayer:GetAttribute("IsGuard") == true
+        if gunModel and gunModel:GetAttribute("CanOnlyHurt") and gunModel:GetAttribute("CanOnlyHurt") ~= model.Name then
+            return false
+        end
+        if targetPlr then
+            if gunModel and gunModel:GetAttribute("NO_PLAYER_DAMAGE") then return false end
+            if Workspace:GetAttribute("RebelFight") and not isGuard and not targetPlr:GetAttribute("IsGuard") and not model:FindFirstChild("CanBeFriendlyFired") then
+                return false
+            end
+            if LocalPlayer:GetAttribute("CAN_TEAMKILL") or (gunModel and gunModel:GetAttribute("CAN_TEAMKILL")) then return true end
+            if model:FindFirstChild("CanBeFriendlyFired") and not isGuard then return true end
+            if isGuard and not targetPlr:GetAttribute("IsGuard") and model:FindFirstChild("GuardCanKill") then return true end
+            if not isGuard and targetPlr:GetAttribute("IsGuard") and model:FindFirstChild("PlayerCanKill") then return true end
+            return false
+        end
+        if not isGuard and model:GetAttribute("RebelAlly") then return false end
+        if isGuard and (model:FindFirstChild("TypeOfGuard") or model:GetAttribute("CantBeShotByGuards")) then return false end
+        return true
+    end
+
+    local function hasLineOfSight(myChar, origin, targetModel, targetPart)
+        local filter = { myChar }
+        local effects = Workspace:FindFirstChild("Effects")
+        if effects then table.insert(filter, effects) end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true
+        params.FilterDescendantsInstances = filter
+        local res = Workspace:Raycast(origin, targetPart.Position - origin, params)
+        return res == nil or res.Instance:IsDescendantOf(targetModel)
+    end
+
+    local function getTargetInFOV(myChar, origin, maxDist, gunModel)
+        local cam = Workspace.CurrentCamera
+        if not cam then return nil end
+        local vp = cam.ViewportSize
+        local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        local bestPart, shortest = nil, Config.AutoShootFOV
+
+        for model, hum in pairs(trackedModels) do
+            if not model.Parent or not hum.Parent then
+                trackedModels[model] = nil
+            elseif canDamageTarget(myChar, model, hum, gunModel) then
+                local part = resolveBodyPart(model)
+                if part and part:IsA("BasePart") then
+                    if (part.Position - origin).Magnitude <= maxDist then
+                        local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                        if onScreen and sp.Z > 0 then
+                            local fovDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                            if fovDist <= shortest and hasLineOfSight(myChar, origin, model, part) then
+                                shortest = fovDist
+                                bestPart = part
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestPart
+    end
+
+    Lifecycle.Register("AutoShoot", {
+        IsEnabled = function() return Config.AutoShoot end,
+        Start = function()
+            disconnectList(conns)
+            table.clear(trackedModels)
+            ensureOverlay()
+
+            if not GunFunctions then
+                local mods = ReplicatedStorage:FindFirstChild("Modules")
+                local gfMod = mods and mods:FindFirstChild("GunFunctions")
+                if gfMod then
+                    local ok, gf = safeCall("AutoShoot.GunFunctions", require, gfMod)
+                    if ok then GunFunctions = gf end
+                end
+                local weapons = ReplicatedStorage:FindFirstChild("Weapons")
+                GunsFolder = weapons and weapons:FindFirstChild("Guns")
+                local hcMod = mods and mods:FindFirstChild("Halloween2026Combat")
+                if hcMod then
+                    okCombat, CombatModule = pcall(require, hcMod)
+                end
+            end
+
+            for _, desc in ipairs(Workspace:GetDescendants()) do
+                if desc:IsA("Humanoid") then registerHumanoid(desc) end
+            end
+            table.insert(conns, Workspace.DescendantAdded:Connect(registerHumanoid))
+            table.insert(conns, Workspace.DescendantRemoving:Connect(unregisterInstance))
+
+            fovCircle.Visible = true
+            table.insert(conns, RunService.RenderStepped:Connect(function()
+                local cam = Workspace.CurrentCamera
+                if cam and fovCircle and fovCircle.Parent then
+                    local vp = cam.ViewportSize
+                    fovCircle.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
+                    fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
+                    fovCircle.Visible = Config.AutoShoot
+                    fovStroke.Color = getThemeAccent()
+                end
+            end))
+
+            loopToken += 1
+            local myToken = loopToken
+            task.spawn(function()
+                while Alive and Config.AutoShoot and loopToken == myToken do
+                    local char = LocalPlayer.Character
+                    local root = char and char:FindFirstChild("HumanoidRootPart")
+                    local tool = char and char:FindFirstChildOfClass("Tool")
+                    local isGun = tool and (tool:GetAttribute("Gun") or (GunsFolder and GunsFolder:FindFirstChild(tool.Name) ~= nil))
+
+                    if GunFunctions and char and root and isGun and tool.Name ~= "Stim Pistol" and not char:FindFirstChild("Disarmed") then
+                        local infoClient = tool:FindFirstChild("InfoClient")
+                        local bullets = infoClient and infoClient:FindFirstChild("Bullets")
+                        local isReloading = infoClient and infoClient:FindFirstChild("Reloading")
+
+                        if bullets and bullets.Value <= 0 then
+                            if not isReloading then
+                                safeCall("AutoShoot.Reload", GunFunctions.ReloadGunClient, char)
+                            end
+                        elseif not isReloading then
+                            local gunStats = GunsFolder and GunsFolder:FindFirstChild(tool.Name)
+                            local weaponRange = (gunStats and gunStats:FindFirstChild("Range") and gunStats.Range.Value) or 500
+                            local effectiveRange = math.min(weaponRange, 1023)
+                            local nextFire = infoClient and infoClient:GetAttribute("NextFireTime")
+                            if not nextFire or os.clock() >= nextFire then
+                                local gunModel = getEquippedGunModel(char)
+                                local targetPart = getTargetInFOV(char, root.Position, effectiveRange, gunModel)
+                                if targetPart then
+                                    safeCall("AutoShoot.Fire", GunFunctions.FiredGun, char, targetPart.Position, {
+                                        CustomFireFrom = true,
+                                        IsMobile = true
+                                    })
+                                end
+                            end
+                        end
+                    end
+                    task.wait(0.05)
+                end
+            end)
+        end,
+        Stop = function()
+            loopToken += 1
+            disconnectList(conns)
+            table.clear(trackedModels)
+            if fovCircle and fovCircle.Parent then fovCircle.Visible = false end
+        end,
+        Destroy = function()
+            loopToken += 1
+            disconnectList(conns)
+            table.clear(trackedModels)
+            if fovGui and fovGui.Parent then fovGui:Destroy() end
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 11: UTILITIES -> COMBAT & SURVIVAL — AUTO BANDAGE (EVENT-DRIVEN) ]
+-- ==============================================================================
+do
+    local HEALTH_PCT, MIN_MISSING, COOLDOWN = 0.65, 30, 1.5
+    local healing, lastHealTime = false, 0
+    local conns, charConns = {}, {}
+
+    local function isBandageTool(inst)
+        return inst and inst:IsA("Tool") and (inst.Name == "Bandage" or inst:GetAttribute("Require") == "Bandage")
+    end
+
+    local function isRequireNonGun(tool)
+        return tool and tool:GetAttribute("Require") ~= nil and not tool:GetAttribute("Gun")
+    end
+
+    local function hasMobileAttackButton()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local ms = pg and pg:FindFirstChild("MobileSupport")
+        return ms and ms:FindFirstChild("AttackButton") ~= nil
+    end
+
+    local function findBandage(char)
+        if char then
+            for _, ch in ipairs(char:GetChildren()) do
+                if isBandageTool(ch) then return ch, true end
+            end
+        end
+        local bp = LocalPlayer:FindFirstChild("Backpack")
+        if bp then
+            for _, ch in ipairs(bp:GetChildren()) do
+                if isBandageTool(ch) then return ch, false end
+            end
+        end
+        return nil, false
+    end
+
+    local function tryHeal(char, hum)
+        if not (Alive and Config.AutoBandage) or healing or (os.clock() - lastHealTime) < COOLDOWN then return end
+        if not (char and hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then return end
+        if char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll") or char:FindFirstChild("DisableTools") then return end
+        if (hum.Health / hum.MaxHealth) > HEALTH_PCT or (hum.MaxHealth - hum.Health) < MIN_MISSING then return end
+
+        local main = char:FindFirstChild("Main")
+        local infoEvent = main and main:FindFirstChild("Info")
+        if not (infoEvent and infoEvent:IsA("BindableEvent")) then return end
+
+        local bandage, alreadyEquipped = findBandage(char)
+        if not bandage then return end
+
+        healing = true
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local prevTool = not alreadyEquipped and char:FindFirstChildOfClass("Tool") or nil
+                local startHP = hum.Health
+                local hadAttackBtn = LocalPlayer:GetAttribute("__AttackingButtonEnabled") == true
+                local safeFlag = hasMobileAttackButton()
+
+                if not hadAttackBtn then
+                    local curTool = char:FindFirstChildOfClass("Tool")
+                    if not safeFlag and isRequireNonGun(curTool) then
+                        pcall(hum.UnequipTools, hum)
+                        task.wait(0.05)
+                        alreadyEquipped = false
+                    end
+                    LocalPlayer:SetAttribute("__AttackingButtonEnabled", true)
+                end
+
+                if not alreadyEquipped then
+                    pcall(hum.EquipTool, hum, bandage)
+                    local t0 = os.clock()
+                    while bandage.Parent ~= char and (os.clock() - t0) < 0.5 do task.wait(0.03) end
+                    task.wait(0.06)
+                end
+
+                if bandage.Parent == char and not char:FindFirstChild("DisableTools") then
+                    infoEvent:Fire({ AttemptingToAttackMobile = true })
+                    local ws = os.clock()
+                    while Alive and (os.clock() - ws) < 2.5 do
+                        if not bandage.Parent or hum.Health > startHP + 1 or hum.Health <= 0 then break end
+                        task.wait(0.06)
+                    end
+                end
+
+                local bp = LocalPlayer:FindFirstChild("Backpack")
+                if prevTool and bp and prevTool.Parent == bp and hum.Health > 0 then
+                    pcall(hum.EquipTool, hum, prevTool)
+                elseif not hadAttackBtn and not safeFlag and bandage.Parent == char then
+                    pcall(hum.UnequipTools, hum)
+                end
+
+                if not hadAttackBtn then
+                    task.wait(0.03)
+                    LocalPlayer:SetAttribute("__AttackingButtonEnabled", false)
+                end
+            end)
+            if not ok then reportError("AutoBandage", err) end
+            lastHealTime = os.clock()
+            healing = false
+        end)
+    end
+
+    local function bindChar(char)
+        disconnectList(charConns)
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+        if not hum then return end
+        tryHeal(char, hum)
+        table.insert(charConns, hum.HealthChanged:Connect(function()
+            tryHeal(char, hum)
+        end))
+        table.insert(charConns, char.ChildRemoved:Connect(function(ch)
+            if ch.Name == "Ragdoll" or ch.Name == "DisableTools" then
+                tryHeal(char, hum)
+            end
+        end))
+    end
+
+    Lifecycle.Register("AutoBandage", {
+        IsEnabled = function() return Config.AutoBandage end,
+        Start = function()
+            disconnectList(conns)
+            if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
+        end,
+        Stop = function()
+            disconnectList(charConns)
+            disconnectList(conns)
+            healing = false
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 12: UTILITIES -> COMBAT & SURVIVAL — ANTI STUN & RAGDOLL ]
+-- ==============================================================================
+do
+    local RagdollModule = nil
+    local conns, charConns = {}, {}
+
+    local function shouldSkip(char)
+        if not char or char:FindFirstChild("Dead") then return true end
+        if char:FindFirstChild("InCutscene") or char:FindFirstChild("Anchor") then return true end
+        if char:FindFirstChild("IsBeingHeld") or char:FindFirstChild("InLoopTp") then return true end
+        return false
+    end
+
+    local function recoverRagdoll(char)
+        if not (char and char.Parent) or shouldSkip(char) then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not (hum and hrp) or hum.Health <= 0 then return end
+        if RagdollModule and type(RagdollModule.UnragdollStatesClient) == "function" then
+            safeCall("AntiStun.Unragdoll", RagdollModule.UnragdollStatesClient, RagdollModule, char, hum, hrp)
+        end
+        if hum.PlatformStand then hum.PlatformStand = false end
+        local st = hum:GetState()
+        if st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Ragdoll then
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+    end
+
+    local function handleChild(char, child)
+        if not (Alive and Config.AntiStunRagdoll and child and child.Parent == char) or shouldSkip(char) then return end
+        local name = child.Name
+        if name == "Stun" then
+            if child:GetAttribute("DoesntInterruptSliding") or child:GetAttribute("LoopTpGrab") then return end
+            task.defer(function()
+                if Alive and Config.AntiStunRagdoll and child and child.Parent == char and not shouldSkip(char) then
+                    child:Destroy()
+                end
+            end)
+        elseif name == "RotateDisabled" then
+            task.defer(function()
+                if Alive and Config.AntiStunRagdoll and child and child.Parent == char and not shouldSkip(char) then
+                    child:Destroy()
+                end
+            end)
+        elseif name == "Ragdoll" then
+            task.delay(0.05, function()
+                if Alive and Config.AntiStunRagdoll and child and child.Parent == char and not shouldSkip(char) then
+                    child:Destroy()
+                    task.defer(recoverRagdoll, char)
+                end
+            end)
+        end
+    end
+
+    local function bindChar(char)
+        disconnectList(charConns)
+        if not char then return end
+        for _, ch in ipairs(char:GetChildren()) do handleChild(char, ch) end
+        table.insert(charConns, char.ChildAdded:Connect(function(ch) handleChild(char, ch) end))
+    end
+
+    Lifecycle.Register("AntiStunRagdoll", {
+        IsEnabled = function() return Config.AntiStunRagdoll end,
+        Start = function()
+            disconnectList(conns)
+            if not RagdollModule then
+                local mods = ReplicatedStorage:FindFirstChild("Modules")
+                local rMod = mods and mods:FindFirstChild("Ragdoll")
+                if rMod then
+                    local ok, rm = safeCall("AntiStun.Require", require, rMod)
+                    if ok then RagdollModule = rm end
+                end
+            end
+            if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
+        end,
+        Stop = function()
+            disconnectList(charConns)
+            disconnectList(conns)
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ FEATURE 13: UTILITIES -> COMBAT & SURVIVAL — AUTO DODGE (TOOL-GATED) ]
+-- ==============================================================================
+do
+    local RANGE, COOLDOWN = 10, 0.65
+    local lastDodge = 0
+    local currentDodgeTool = nil
+    local SharedFunctions, UsedToolWrapper = nil, nil
+    local conns, invConns, liveConns = {}, {}, {}
+    local modelConns = setmetatable({}, { __mode = "k" })
+
+    local function isDodgeTool(item)
+        if not (item and item:IsA("Tool")) then return false end
+        local req = item:GetAttribute("Require")
+        if type(req) == "string" and req:lower() == "dodge" then return true end
+        return item.Name:lower():find("dodge", 1, true) ~= nil
+    end
+
+    local function isOwned(tool)
+        if not (tool and tool.Parent) then return false end
+        local char = LocalPlayer.Character
+        local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+        return (char ~= nil and tool.Parent == char) or (bp ~= nil and tool.Parent == bp)
+    end
+
+    local function hasEquippedGun(model)
+        for _, ch in ipairs(model:GetChildren()) do
+            if ch:IsA("Model") and ch:GetAttribute("IsGunModel") then return true end
+            if ch:IsA("Tool") and ch:GetAttribute("Gun") then return true end
+        end
+        return false
+    end
+
+    local function triggerDodge()
+        local dodgeTool = currentDodgeTool
+        if not isOwned(dodgeTool) then currentDodgeTool = nil; return end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not (char and hum) or hum.Health <= 0 or char:FindFirstChild("Dead") or char:FindFirstChild("DisableTools") or char:FindFirstChild("IFrame") then
+            return
+        end
+        local alreadyEquipped = (dodgeTool.Parent == char)
+        local prevTool = nil
+        if not alreadyEquipped then
+            prevTool = char:FindFirstChildOfClass("Tool")
+            hum:EquipTool(dodgeTool)
+            local deadline = os.clock() + 0.2
+            while dodgeTool.Parent ~= char and os.clock() < deadline do
+                if not isOwned(dodgeTool) or char:FindFirstChild("Dead") then return end
+                task.wait()
+            end
+        end
+        if not (dodgeTool and dodgeTool.Parent == char and char.Parent and not char:FindFirstChild("Dead") and not char:FindFirstChild("DisableTools")) then
+            return
+        end
+        if not (SharedFunctions and UsedToolWrapper) then return end
+        local isRunning = hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed > 16
+        local mousePos = dodgeTool:GetAttribute("SendMouse") and SharedFunctions.GetClientMousePos() or nil
+        local extraOptions = SharedFunctions.GetMoveExtraOptions(char, dodgeTool, {
+            Clicked = true,
+            IsRunning = isRunning and true or nil,
+            MousePos = mousePos
+        })
+        safeCall("AutoDodge.Fire", UsedToolWrapper.FireServer, UsedToolWrapper, "UsingMoveCustom", dodgeTool, nil, extraOptions)
+
+        if not alreadyEquipped and prevTool then
+            task.delay(0.12, function()
+                local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+                if hum and hum.Parent and char.Parent and not char:FindFirstChild("Dead") and bp and prevTool.Parent == bp then
+                    hum:EquipTool(prevTool)
+                end
+            end)
+        end
+    end
+
+    local function tryDodgeAttacker(attacker)
+        if not (Alive and Config.AutoDodge) or not isOwned(currentDodgeTool) then return end
+        if (os.clock() - lastDodge) < COOLDOWN then return end
+        local myChar = LocalPlayer.Character
+        if not myChar or attacker == myChar then return end
+        local myRoot = myChar:FindFirstChild("HumanoidRootPart")
+        local myHum = myChar:FindFirstChildOfClass("Humanoid")
+        if not (myRoot and myHum) or myHum.Health <= 0 or myChar:FindFirstChild("Dead") or myChar:FindFirstChild("IFrame") then return end
+        local attRoot = attacker:FindFirstChild("HumanoidRootPart")
+        local attHum = attacker:FindFirstChildOfClass("Humanoid")
+        if not (attRoot and attHum) or attHum.Health <= 0 or attacker:FindFirstChild("Dead") then return end
+        if hasEquippedGun(attacker) then return end
+
+        local offset = myRoot.Position - attRoot.Position
+        local dist = offset.Magnitude
+        if dist > RANGE or dist < 0.01 then return end
+        if attRoot.CFrame.LookVector:Dot(offset.Unit) <= 0.35 then return end
+
+        lastDodge = os.clock()
+        task.spawn(triggerDodge)
+    end
+
+    local function isMeleeStartup(child)
+        return child.Name == "LungeAttackWaitDebounce"
+            or child.Name == "DelIfGone"
+            or (child.Name == "Stun" and child:GetAttribute("InStartup") == true)
+    end
+
+    local function stopLiveWatchers()
+        disconnectList(liveConns)
+        for m in pairs(modelConns) do modelConns[m] = nil end
+    end
+
+    local function hookTargetModel(model)
+        if not (model and model:IsA("Model")) or modelConns[model] then return end
+        local c = model.ChildAdded:Connect(function(ch)
+            if isMeleeStartup(ch) then tryDodgeAttacker(model) end
+        end)
+        modelConns[model] = c
+        table.insert(liveConns, c)
+    end
+
+    local function syncLiveWatchers()
+        if isOwned(currentDodgeTool) and Alive and Config.AutoDodge then
+            if #liveConns > 0 then return end
+            local live = Workspace:FindFirstChild("Live")
+            if not live then return end
+            for _, m in ipairs(live:GetChildren()) do hookTargetModel(m) end
+            table.insert(liveConns, live.ChildAdded:Connect(hookTargetModel))
+        else
+            stopLiveWatchers()
+        end
+    end
+
+    local function refreshDodgeTool()
+        if not isOwned(currentDodgeTool) then
+            currentDodgeTool = nil
+            local char = LocalPlayer.Character
+            if char then
+                for _, ch in ipairs(char:GetChildren()) do
+                    if isDodgeTool(ch) then currentDodgeTool = ch; break end
+                end
+            end
+            if not currentDodgeTool then
+                local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+                if bp then
+                    for _, ch in ipairs(bp:GetChildren()) do
+                        if isDodgeTool(ch) then currentDodgeTool = ch; break end
+                    end
+                end
+            end
+        end
+        syncLiveWatchers()
+    end
+
+    local function watchInv(container)
+        if not container then return end
+        table.insert(invConns, container.ChildAdded:Connect(function(ch)
+            if isDodgeTool(ch) then
+                currentDodgeTool = ch
+                syncLiveWatchers()
+            end
+        end))
+        table.insert(invConns, container.ChildRemoved:Connect(function(ch)
+            if ch == currentDodgeTool then task.defer(refreshDodgeTool) end
+        end))
+    end
+
+    local function bindInventory(char)
+        disconnectList(invConns)
+        currentDodgeTool = nil
+        watchInv(char)
+        watchInv(LocalPlayer:FindFirstChildOfClass("Backpack"))
+        refreshDodgeTool()
+    end
+
+    Lifecycle.Register("AutoDodge", {
+        IsEnabled = function() return Config.AutoDodge end,
+        Start = function()
+            disconnectList(conns)
+            if not (SharedFunctions and UsedToolWrapper) then
+                local mods = ReplicatedStorage:FindFirstChild("Modules")
+                local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+                if mods and remotes then
+                    local okS, sf = safeCall("AutoDodge.SF", require, mods:WaitForChild("SharedFunctions"))
+                    local okR, rw = safeCall("AutoDodge.RW", require, mods:WaitForChild("RemoteWrapper"))
+                    local ut = remotes:FindFirstChild("UsedTool")
+                    if okS and okR and ut then
+                        SharedFunctions = sf
+                        UsedToolWrapper = rw(ut)
+                    end
+                end
+            end
+            bindInventory(LocalPlayer.Character)
+            table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindInventory))
+            table.insert(conns, LocalPlayer.ChildAdded:Connect(function(ch)
+                if ch:IsA("Backpack") then bindInventory(LocalPlayer.Character) end
+            end))
+        end,
+        Stop = function()
+            stopLiveWatchers()
+            disconnectList(invConns)
+            disconnectList(conns)
+            currentDodgeTool = nil
+        end
+    })
+end
+
+-- ==============================================================================
+-- [ LOAD SYNTAXISLIB v2.3.0 & BUILD UI ]
+-- ==============================================================================
+local SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/quantumdingle123/GUILib/main/SyntaxisLib.lua"))()
+
+Window = SyntaxisLib:CreateWindow({
+    Title = "Slasher",
+    GameName = "INK",
+    GuiName = "SlasherINK_GUI",
+    Theme = "Sapphire",
+    ShowLoader = true,
+    LoaderDuration = 2.2,
+    LoaderBlur = true,
+    OnThemeChanged = function(_, themePalette)
+        AutoShootController.SyncThemeColor(themePalette)
+    end
+})
+
+-- ------------------------------------------------------------------------------
+-- SIDEBAR 1: Main | Page Title: Mini Games
+-- ------------------------------------------------------------------------------
+local MainTab = Window:CreateTab("Main", "Mini Games")
+
+local CatRLGL = MainTab:CreateCategory("Red Light, Green Light", true, 1)
+CatRLGL:CreateToggle(
+    "Remove Injury",
+    "Removes injured walk/crawl slowdown and restores sprint speed",
+    false,
+    function(val)
+        Config.RemoveInjury = val
+        Lifecycle.Refresh()
+    end
+)
+
+local CatDalgona = MainTab:CreateCategory("Dalgona", false, 2)
+CatDalgona:CreateToggle(
+    "Anti Crack",
+    "Prevents cookie cracking during Dalgona (V2 & legacy)",
+    false,
+    function(val)
+        Config.DalgonaAntiCrack = val
+        Lifecycle.Refresh()
+    end
+)
+CatDalgona:CreateToggle(
+    "Tap Complete",
+    "Expands hit radius so tapping completes Dalgona effortlessly",
+    false,
+    function(val)
+        Config.DalgonaTapComplete = val
+        Lifecycle.Refresh()
+    end
+)
+
+local CatHnS = MainTab:CreateCategory("Hide & Seek", false, 3)
+CatHnS:CreateToggle(
+    "Hide & Seek ESP",
+    "Master toggle for Hide & Seek ESP (only runs during Hide & Seek)",
+    false,
+    function(val)
+        Config.HnsEsp = val
+        Lifecycle.Refresh()
+    end
+)
+CatHnS:CreateToggle(
+    "Exit",
+    "Show working Exit doors with key progress and distance",
+    true,
+    function(val)
+        Config.HnsShowExit = val
+        Lifecycle.Refresh()
+    end
+)
+CatHnS:CreateToggle(
+    "Doors",
+    "Show locked doors matching keys you currently hold",
+    true,
+    function(val)
+        Config.HnsShowDoors = val
+        Lifecycle.Refresh()
+    end
+)
+CatHnS:CreateToggle(
+    "Keys",
+    "Show dropped keys whose shape you don't own yet",
+    true,
+    function(val)
+        Config.HnsShowKeys = val
+        Lifecycle.Refresh()
+    end
+)
+CatHnS:CreateToggle(
+    "Stairs",
+    "Show 3D staircase pathway arrows color-coded by height",
+    true,
+    function(val)
+        Config.HnsShowStairs = val
+        Lifecycle.Refresh()
+    end
+)
+CatHnS:CreateToggle(
+    "Infinite Stamina",
+    "Keeps stamina full for both Hiders and Hunters",
+    false,
+    function(val)
+        Config.InfStamina = val
+        Lifecycle.Refresh()
+    end
+)
+
+local CatPent = MainTab:CreateCategory("Pentathlon", false, 4)
+CatPent:CreateToggle(
+    "Auto Pentathlon",
+    "Auto-solves Ddakji, Flying Stone, Gonggi, Spinning Top, & Jegi (TapProof)",
+    false,
+    function(val)
+        Config.AutoPentathlon = val
+        Lifecycle.Refresh()
+    end
+)
+
+local CatJumpRope = MainTab:CreateCategory("Jump Rope", false, 5)
+CatJumpRope:CreateToggle(
+    "Anti Rope Hit",
+    "Prevents rope hits and wobble prompts while in JumpRopeZone",
+    false,
+    function(val)
+        Config.AntiRopeHit = val
+        Lifecycle.Refresh()
+    end
+)
+
+local CatGlass = MainTab:CreateCategory("Glass Bridge", false, 6)
+CatGlass:CreateToggle(
+    "Glass Bridge ESP",
+    "Highlights safe (green) and breakable (red) glass panels",
+    false,
+    function(val)
+        Config.GlassBridgeEsp = val
+        Lifecycle.Refresh()
+    end
+)
+
+local CatSkySquid = MainTab:CreateCategory("Sky Squid Game", false, 7)
+CatSkySquid:CreateToggle(
+    "Auto Pole Aim",
+    "Locks aim & camera onto nearest target during PoleThrow",
+    false,
+    function(val)
+        Config.AutoPoleAim = val
+        Lifecycle.Refresh()
+    end
+)
+
+-- ------------------------------------------------------------------------------
+-- SIDEBAR 2: Utilities | Page Title: Extra
+-- ------------------------------------------------------------------------------
+local UtilitiesTab = Window:CreateTab("Utilities", "Extra")
+
+local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 1)
+CatPlayer:CreateToggle(
+    "Universal QTE",
+    "Auto-solves Ring QTE, Surgery Rhythm, Jump Rope balance, & Pentathlon fallback",
+    false,
+    function(val)
+        Config.UniversalQTE = val
+        Lifecycle.Refresh()
+    end
+)
+
+local TglAutoShoot = CatPlayer:CreateToggle(
+    "Auto Shoot",
+    "Auto-fires equipped gun at valid targets inside FOV with wall check & reload",
+    false,
+    function(val)
+        Config.AutoShoot = val
+        Lifecycle.Refresh()
+    end
+)
+
+CatPlayer:CreateSlider(
+    "FOV Size",
+    "Resize Auto Shoot FOV circle (color adapts to active theme)",
+    25, 600, 150, 5,
+    function(val)
+        AutoShootController.UpdateFOVSize(val)
+    end
+)
+
+CatPlayer:CreateKeybind(
+    "Auto Shoot Keybind",
+    "Toggle Auto Shoot on/off (default None)",
+    Enum.KeyCode.Unknown,
+    function(_, isPressed)
+        if isPressed and TglAutoShoot then
+            TglAutoShoot:SetValue(not TglAutoShoot:GetValue(), true)
+        end
+    end
+)
+
+CatPlayer:CreateKeybind(
+    "Change Target Body Part",
+    "Cycle Auto Shoot target body part (Head, Torso, Hands, Legs)",
+    Enum.KeyCode.Unknown,
+    function(_, isPressed)
+        if isPressed then
+            AutoShootController.CycleBodyPart()
+        end
+    end
+)
+
+local CatCombat = UtilitiesTab:CreateCategory("Combat & Survival", true, 2)
+CatCombat:CreateToggle(
+    "Auto Bandage",
+    "Auto-uses Bandage when HP <= 65% and missing >= 30 HP",
+    false,
+    function(val)
+        Config.AutoBandage = val
+        Lifecycle.Refresh()
+    end
+)
+CatCombat:CreateToggle(
+    "Anti Stun & Ragdoll",
+    "Clears Stun, RotateDisabled, and Ragdoll while preserving cutscenes & grabs",
+    false,
+    function(val)
+        Config.AntiStunRagdoll = val
+        Lifecycle.Refresh()
+    end
+)
+CatCombat:CreateToggle(
+    "Auto Dodge",
+    "Auto-triggers Dodge tool when nearby attackers start a melee swing",
+    false,
+    function(val)
+        Config.AutoDodge = val
+        Lifecycle.Refresh()
+    end
+)
+
+-- ------------------------------------------------------------------------------
+-- SIDEBAR 3: Settings
+-- ------------------------------------------------------------------------------
+Window:CreateSettingsTab("Settings", "Settings", {
+    OnThemeSelected = function()
+        AutoShootController.SyncThemeColor(Window:GetActiveTheme())
+    end
+})
+
+-- ==============================================================================
+-- [ CLEANUP & INITIALIZE ]
+-- ==============================================================================
+local origWindowDestroy = Window.Destroy
+local cleanedUp = false
+
+local function fullCleanup()
+    if cleanedUp then return end
+    cleanedUp = true
+    Alive = false
+    Lifecycle.StopAll()
+    disconnectList(GlobalConnections)
+    if Window and type(origWindowDestroy) == "function" then
+        pcall(origWindowDestroy, Window)
+    end
+end
+
+Window.Destroy = function(self, ...)
+    fullCleanup()
+end
+
+env.SlasherINKCleanup = fullCleanup
+
+Window:Initialize()
+Lifecycle.Refresh()
+AutoShootController.SyncThemeColor(Window:GetActiveTheme())
