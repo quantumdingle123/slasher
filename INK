@@ -1598,7 +1598,6 @@ do
     local conns, guiConns = {}, {}
     local SharedFunctions, HBGQTE, origSetUpButton = nil, nil, nil
     local hooked = false
-    local vim = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 
     local GONGGI_KEYS = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four }
 
@@ -1625,38 +1624,17 @@ do
         local cam = Workspace.CurrentCamera
         local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
         local pos = Vector3.new(x or (vp.X * 0.5), y or (vp.Y * 0.5), 0)
-        if vim and type(vim.SendTouchEvent) == "function" then
-            pcall(function()
-                vim:SendTouchEvent(1, 0, pos.X, pos.Y)
-                task.defer(function() vim:SendTouchEvent(1, 2, pos.X, pos.Y) end)
-            end)
-            return
-        end
         local ft = { UserInputType = Enum.UserInputType.Touch, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = pos }
         fireSig(UserInputService.InputBegan, ft, false)
         task.defer(function() ft.UserInputState = Enum.UserInputState.End; fireSig(UserInputService.InputEnded, ft, false) end)
     end
 
     local function nativePCKey(keyCode)
-        if vim then
-            pcall(function()
-                vim:SendKeyEvent(true, keyCode, false, game)
-                task.defer(function() vim:SendKeyEvent(false, keyCode, false, game) end)
-            end)
-            return
-        end
         fireSig(UserInputService.InputBegan, { UserInputType = Enum.UserInputType.Keyboard, UserInputState = Enum.UserInputState.Begin, KeyCode = keyCode, Position = Vector3.zero }, false)
     end
 
     local function nativeScreenTap()
         if isMobileClient() then nativeTouchTap(); return end
-        if vim then
-            pcall(function()
-                vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-                task.defer(function() vim:SendMouseButtonEvent(0, 0, 0, false, game, 0) end)
-            end)
-            return
-        end
         fireSig(UserInputService.InputBegan, { UserInputType = Enum.UserInputType.MouseButton1, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.zero }, false)
     end
 
@@ -1737,31 +1715,25 @@ do
                 if spinning or not (pentFallbackAllowed() and spinCircle.Visible) then return end
                 spinning = true
                 local mc = spinCircle:FindFirstChild("MainCircle")
-                if mc and vim then
-                    local mobile = isMobileClient()
+                if mc then
+                    local inputType = isMobileClient() and Enum.UserInputType.Touch or Enum.UserInputType.MouseButton1
                     local angle, holding = 0, false
                     while pentFallbackAllowed() and spinCircle.Parent and spinCircle.Visible do
                         local pos, size = mc.AbsolutePosition, mc.AbsoluteSize
                         local cx, cy = pos.X + size.X * 0.5, pos.Y + size.Y * 0.5
                         local r = math.min(size.X, size.Y) * 0.3
-                        local mx, my = cx + math.cos(angle) * r, cy + math.sin(angle) * r
-                        pcall(function()
-                            if mobile and type(vim.SendTouchEvent) == "function" then
-                                if not holding then holding = true; vim:SendTouchEvent(1, 0, mx, my)
-                                else vim:SendTouchEvent(1, 1, mx, my) end
-                            else
-                                vim:SendMouseMoveEvent(mx, my, game)
-                                if not holding then holding = true; vim:SendMouseButtonEvent(mx, my, 0, true, game, 0) end
-                            end
-                        end)
+                        local pt = Vector3.new(cx + math.cos(angle) * r, cy + math.sin(angle) * r, 0)
+                        if not holding then
+                            holding = true
+                            fireSig(UserInputService.InputBegan, { UserInputType = inputType, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = pt }, false)
+                        else
+                            fireSig(UserInputService.InputChanged, { UserInputType = isMobileClient() and Enum.UserInputType.Touch or Enum.UserInputType.MouseMovement, UserInputState = Enum.UserInputState.Change, KeyCode = Enum.KeyCode.Unknown, Position = pt }, false)
+                        end
                         angle += 0.45
                         RunService.RenderStepped:Wait()
                     end
                     if holding then
-                        pcall(function()
-                            if mobile and type(vim.SendTouchEvent) == "function" then vim:SendTouchEvent(1, 2, 0, 0)
-                            else vim:SendMouseButtonEvent(0, 0, 0, false, game, 0) end
-                        end)
+                        fireSig(UserInputService.InputEnded, { UserInputType = inputType, UserInputState = Enum.UserInputState.End, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.zero }, false)
                     end
                 end
                 spinning = false
