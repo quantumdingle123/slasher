@@ -63,7 +63,8 @@ local Window = nil
 local GlobalConnections = {}
 
 local Config = {
-
+    Theme = "Sapphire",
+    Transparency = 0,
     RemoveInjury = false,
     DalgonaAntiCrack = false,
     DalgonaTapComplete = false,
@@ -77,16 +78,79 @@ local Config = {
     AntiRopeHit = false,
     GlassBridgeEsp = false,
     AutoPoleAim = false,
-
     UniversalQTE = false,
     AutoShoot = false,
     AutoShootFOV = 150,
-
+    AutoShootKey = "Unknown",
+    BodyPartKey = "Unknown",
     AutoBandage = false,
     AntiStunRagdoll = false,
     AutoDodge = false,
     AutoDodgeRange = 10
 }
+
+local CONFIG_FOLDER = "SlasherConfig"
+local CONFIG_FILE = "SlasherConfig/INK_Config.json"
+local CONFIG_FALLBACK = "Slasher_INK_Config.json"
+local saveToken = 0
+
+local function resolveConfigPath()
+    if type(makefolder) == "function" then
+        if type(isfolder) ~= "function" or not isfolder(CONFIG_FOLDER) then
+            pcall(makefolder, CONFIG_FOLDER)
+        end
+        if type(isfolder) ~= "function" or isfolder(CONFIG_FOLDER) then
+            return CONFIG_FILE
+        end
+    end
+    return CONFIG_FALLBACK
+end
+
+local function loadConfig()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
+    local path = isfile(CONFIG_FILE) and CONFIG_FILE or (isfile(CONFIG_FALLBACK) and CONFIG_FALLBACK or nil)
+    if not path then return end
+    local okR, raw = pcall(readfile, path)
+    if not okR or type(raw) ~= "string" or #raw == 0 then return end
+    local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+    if not okD or type(decoded) ~= "table" then return end
+    for k, defaultVal in pairs(Config) do
+        local saved = decoded[k]
+        if saved ~= nil and type(saved) == type(defaultVal) then
+            Config[k] = saved
+        end
+    end
+end
+
+local function saveConfig()
+    if type(writefile) ~= "function" then return end
+    saveToken += 1
+    local myToken = saveToken
+    task.delay(0.3, function()
+        if myToken ~= saveToken then return end
+        local okE, encoded = pcall(HttpService.JSONEncode, HttpService, Config)
+        if not okE then
+            reportError("Config.Encode", encoded)
+            return
+        end
+        local okW, errW = pcall(writefile, resolveConfigPath(), encoded)
+        if not okW then
+            reportError("Config.Write", errW)
+        end
+    end)
+end
+
+local function keyFromName(name)
+    if type(name) == "string" and name ~= "" then
+        local ok, kc = pcall(function() return Enum.KeyCode[name] end)
+        if ok and typeof(kc) == "EnumItem" then
+            return kc
+        end
+    end
+    return Enum.KeyCode.Unknown
+end
+
+loadConfig()
 
 local Lifecycle = {
     CurrentGame = "",
@@ -2591,12 +2655,16 @@ Window = SyntaxisLib:CreateWindow({
     Title = "Slasher",
     GameName = "INK Game",
     GuiName = "SlasherINK_GUI",
-    Theme = "Sapphire",
+    Theme = Config.Theme,
     ShowLoader = true,
     LoaderLayout = "B",
     LoaderDuration = 2.2,
     LoaderBlur = true,
-    OnThemeChanged = function(_, themePalette)
+    OnThemeChanged = function(themeName, themePalette)
+        if type(themeName) == "string" and #themeName > 0 then
+            Config.Theme = themeName
+            saveConfig()
+        end
         AutoShootController.SyncThemeColor(themePalette)
     end
 })
@@ -2607,9 +2675,10 @@ local CatRLGL = MainTab:CreateCategory("Red Light, Green Light", true, 1)
 CatRLGL:CreateToggle(
     "Remove Injury",
     "Removes injury slowdown",
-    false,
+    Config.RemoveInjury,
     function(val)
         Config.RemoveInjury = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2618,18 +2687,20 @@ local CatDalgona = MainTab:CreateCategory("Dalgona", false, 2)
 CatDalgona:CreateToggle(
     "Anti Crack",
     "Prevents the cookie from cracking",
-    false,
+    Config.DalgonaAntiCrack,
     function(val)
         Config.DalgonaAntiCrack = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatDalgona:CreateToggle(
     "Tap Complete",
     "Tap to complete Dalgona",
-    false,
+    Config.DalgonaTapComplete,
     function(val)
         Config.DalgonaTapComplete = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2638,54 +2709,60 @@ local CatHnS = MainTab:CreateCategory("Hide & Seek", false, 3)
 CatHnS:CreateToggle(
     "Hide & Seek ESP",
     "Highlights Hide & Seek objectives",
-    false,
+    Config.HnsEsp,
     function(val)
         Config.HnsEsp = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatHnS:CreateToggle(
     "Exit",
     "Show exit doors",
-    true,
+    Config.HnsShowExit,
     function(val)
         Config.HnsShowExit = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatHnS:CreateToggle(
     "Doors",
     "Show matching locked doors",
-    true,
+    Config.HnsShowDoors,
     function(val)
         Config.HnsShowDoors = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatHnS:CreateToggle(
     "Keys",
     "Show dropped keys",
-    true,
+    Config.HnsShowKeys,
     function(val)
         Config.HnsShowKeys = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatHnS:CreateToggle(
     "Stairs",
     "Show stairways",
-    true,
+    Config.HnsShowStairs,
     function(val)
         Config.HnsShowStairs = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatHnS:CreateToggle(
     "Infinite Stamina",
     "Never run out of stamina",
-    false,
+    Config.InfStamina,
     function(val)
         Config.InfStamina = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2694,9 +2771,10 @@ local CatPent = MainTab:CreateCategory("Pentathlon", false, 4)
 CatPent:CreateToggle(
     "Auto Pentathlon",
     "Automatically completes Pentathlon",
-    false,
+    Config.AutoPentathlon,
     function(val)
         Config.AutoPentathlon = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2705,9 +2783,10 @@ local CatJumpRope = MainTab:CreateCategory("Jump Rope", false, 5)
 CatJumpRope:CreateToggle(
     "Anti Rope Hit",
     "Prevents getting hit by the rope",
-    false,
+    Config.AntiRopeHit,
     function(val)
         Config.AntiRopeHit = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2716,9 +2795,10 @@ local CatGlass = MainTab:CreateCategory("Glass Bridge", false, 6)
 CatGlass:CreateToggle(
     "Glass Bridge ESP",
     "Highlights safe and breakable glass",
-    false,
+    Config.GlassBridgeEsp,
     function(val)
         Config.GlassBridgeEsp = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2727,9 +2807,10 @@ local CatSkySquid = MainTab:CreateCategory("Sky Squid Game", false, 7)
 CatSkySquid:CreateToggle(
     "Auto Pole Aim",
     "Aims at the nearest target when throwing",
-    false,
+    Config.AutoPoleAim,
     function(val)
         Config.AutoPoleAim = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2740,9 +2821,10 @@ local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 1)
 CatPlayer:CreateToggle(
     "Universal QTE",
     "Automatically completes QTE prompts",
-    false,
+    Config.UniversalQTE,
     function(val)
         Config.UniversalQTE = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2750,9 +2832,10 @@ CatPlayer:CreateToggle(
 local TglAutoShoot = CatPlayer:CreateToggle(
     "Auto Shoot",
     "Automatically shoots targets inside FOV",
-    false,
+    Config.AutoShoot,
     function(val)
         Config.AutoShoot = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
@@ -2760,19 +2843,25 @@ local TglAutoShoot = CatPlayer:CreateToggle(
 CatPlayer:CreateSlider(
     "FOV Size",
     "Adjust the Auto Shoot FOV size",
-    25, 600, 150, 5,
+    25, 600, Config.AutoShootFOV, 5,
     function(val)
         AutoShootController.UpdateFOVSize(val)
+        saveConfig()
     end
 )
 
 CatPlayer:CreateKeybind(
     "Auto Shoot Keybind",
     "Toggle Auto Shoot with a key",
-    Enum.KeyCode.Unknown,
-    function(_, isPressed)
-        if isPressed and TglAutoShoot then
-            TglAutoShoot:SetValue(not TglAutoShoot:GetValue(), true)
+    keyFromName(Config.AutoShootKey),
+    function(key, isPressed)
+        if isPressed then
+            if TglAutoShoot then
+                TglAutoShoot:SetValue(not TglAutoShoot:GetValue(), true)
+            end
+        else
+            Config.AutoShootKey = (typeof(key) == "EnumItem" and key.Name) or "Unknown"
+            saveConfig()
         end
     end
 )
@@ -2780,10 +2869,13 @@ CatPlayer:CreateKeybind(
 CatPlayer:CreateKeybind(
     "Change Target Body Part",
     "Cycle target body part",
-    Enum.KeyCode.Unknown,
-    function(_, isPressed)
+    keyFromName(Config.BodyPartKey),
+    function(key, isPressed)
         if isPressed then
             AutoShootController.CycleBodyPart()
+        else
+            Config.BodyPartKey = (typeof(key) == "EnumItem" and key.Name) or "Unknown"
+            saveConfig()
         end
     end
 )
@@ -2792,42 +2884,56 @@ local CatCombat = UtilitiesTab:CreateCategory("Combat & Survival", true, 2)
 CatCombat:CreateToggle(
     "Auto Bandage",
     "Automatically heals when low on health",
-    false,
+    Config.AutoBandage,
     function(val)
         Config.AutoBandage = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatCombat:CreateToggle(
     "Anti Stun & Ragdoll",
     "Prevents stuns and ragdolls",
-    false,
+    Config.AntiStunRagdoll,
     function(val)
         Config.AntiStunRagdoll = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatCombat:CreateToggle(
     "Auto Dodge",
     "Automatically dodges nearby melee attacks",
-    false,
+    Config.AutoDodge,
     function(val)
         Config.AutoDodge = val
+        saveConfig()
         Lifecycle.Refresh()
     end
 )
 CatCombat:CreateSlider(
     "Dodge Range",
     "Set the distance in studs to trigger Auto Dodge",
-    1, 15, 10, 0.5,
+    1, 15, Config.AutoDodgeRange, 0.5,
     function(val)
         Config.AutoDodgeRange = val
+        saveConfig()
     end
 )
 
 Window:CreateSettingsTab("Settings", "Settings", {
-    OnThemeSelected = function()
+    OnThemeSelected = function(themeName)
+        if type(themeName) == "string" and #themeName > 0 then
+            Config.Theme = themeName
+            saveConfig()
+        end
         AutoShootController.SyncThemeColor(Window:GetActiveTheme())
+    end,
+    OnTransparencyChanged = function(val)
+        if type(val) == "number" then
+            Config.Transparency = val
+            saveConfig()
+        end
     end
 })
 
@@ -2852,5 +2958,8 @@ end
 env.SlasherINKCleanup = fullCleanup
 
 Window:Initialize()
+if type(Config.Transparency) == "number" and Config.Transparency > 0 then
+    pcall(Window.SetTransparency, Window, Config.Transparency)
+end
 Lifecycle.Refresh()
 AutoShootController.SyncThemeColor(Window:GetActiveTheme())
