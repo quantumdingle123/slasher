@@ -2605,7 +2605,7 @@ local MainTab = Window:CreateTab("Main", "Mini Games")
 local CatRLGL = MainTab:CreateCategory("Red Light, Green Light", true, 1)
 CatRLGL:CreateToggle(
     "Remove Injury",
-    "Removes injured walk/crawl slowdown and restores sprint speed",
+    "Removes injury slowdown",
     false,
     function(val)
         Config.RemoveInjury = val
@@ -2616,7 +2616,7 @@ CatRLGL:CreateToggle(
 local CatDalgona = MainTab:CreateCategory("Dalgona", false, 2)
 CatDalgona:CreateToggle(
     "Anti Crack",
-    "Prevents cookie cracking during Dalgona (V2 & legacy)",
+    "Prevents the cookie from cracking",
     false,
     function(val)
         Config.DalgonaAntiCrack = val
@@ -2625,7 +2625,7 @@ CatDalgona:CreateToggle(
 )
 CatDalgona:CreateToggle(
     "Tap Complete",
-    "Expands hit radius so tapping completes Dalgona effortlessly",
+    "Tap to complete Dalgona",
     false,
     function(val)
         Config.DalgonaTapComplete = val
@@ -2636,7 +2636,7 @@ CatDalgona:CreateToggle(
 local CatHnS = MainTab:CreateCategory("Hide & Seek", false, 3)
 CatHnS:CreateToggle(
     "Hide & Seek ESP",
-    "Master toggle for Hide & Seek ESP (only runs during Hide & Seek)",
+    "Highlights Hide & Seek objectives",
     false,
     function(val)
         Config.HnsEsp = val
@@ -2645,7 +2645,7 @@ CatHnS:CreateToggle(
 )
 CatHnS:CreateToggle(
     "Exit",
-    "Show working Exit doors with key progress and distance",
+    "Show exit doors",
     true,
     function(val)
         Config.HnsShowExit = val
@@ -2654,7 +2654,7 @@ CatHnS:CreateToggle(
 )
 CatHnS:CreateToggle(
     "Doors",
-    "Show locked doors matching keys you currently hold",
+    "Show matching locked doors",
     true,
     function(val)
         Config.HnsShowDoors = val
@@ -2663,7 +2663,7 @@ CatHnS:CreateToggle(
 )
 CatHnS:CreateToggle(
     "Keys",
-    "Show dropped keys whose shape you don't own yet",
+    "Show dropped keys",
     true,
     function(val)
         Config.HnsShowKeys = val
@@ -2672,7 +2672,7 @@ CatHnS:CreateToggle(
 )
 CatHnS:CreateToggle(
     "Stairs",
-    "Show 3D staircase pathway arrows color-coded by height",
+    "Show stairways",
     true,
     function(val)
         Config.HnsShowStairs = val
@@ -2681,7 +2681,7 @@ CatHnS:CreateToggle(
 )
 CatHnS:CreateToggle(
     "Infinite Stamina",
-    "Keeps stamina full for both Hiders and Hunters",
+    "Never run out of stamina",
     false,
     function(val)
         Config.InfStamina = val
@@ -2692,7 +2692,7 @@ CatHnS:CreateToggle(
 local CatPent = MainTab:CreateCategory("Pentathlon", false, 4)
 CatPent:CreateToggle(
     "Auto Pentathlon",
-    "Auto-solves Ddakji, Flying Stone, Gonggi, Spinning Top, & Jegi (TapProof)",
+    "Automatically completes Pentathlon",
     false,
     function(val)
         Config.AutoPentathlon = val
@@ -2703,7 +2703,7 @@ CatPent:CreateToggle(
 local CatJumpRope = MainTab:CreateCategory("Jump Rope", false, 5)
 CatJumpRope:CreateToggle(
     "Anti Rope Hit",
-    "Prevents rope hits and wobble prompts while in JumpRopeZone",
+    "Prevents getting hit by the rope",
     false,
     function(val)
         Config.AntiRopeHit = val
@@ -2714,7 +2714,7 @@ CatJumpRope:CreateToggle(
 local CatGlass = MainTab:CreateCategory("Glass Bridge", false, 6)
 CatGlass:CreateToggle(
     "Glass Bridge ESP",
-    "Highlights safe (green) and breakable (red) glass panels",
+    "Highlights safe and breakable glass",
     false,
     function(val)
         Config.GlassBridgeEsp = val
@@ -2725,7 +2725,7 @@ CatGlass:CreateToggle(
 local CatSkySquid = MainTab:CreateCategory("Sky Squid Game", false, 7)
 CatSkySquid:CreateToggle(
     "Auto Pole Aim",
-    "Locks aim & camera onto nearest target during PoleThrow",
+    "Aims at the nearest target when throwing",
     false,
     function(val)
         Config.AutoPoleAim = val
@@ -2738,7 +2738,7 @@ local UtilitiesTab = Window:CreateTab("Utilities", "Extra")
 local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 1)
 CatPlayer:CreateToggle(
     "Universal QTE",
-    "Auto-solves Ring QTE, Surgery Rhythm, Jump Rope balance, & Pentathlon fallback",
+    "Automatically completes QTE prompts",
     false,
     function(val)
         Config.UniversalQTE = val
@@ -2748,7 +2748,7 @@ CatPlayer:CreateToggle(
 
 local TglAutoShoot = CatPlayer:CreateToggle(
     "Auto Shoot",
-    "Auto-fires equipped gun at valid targets inside FOV with wall check & reload",
+    "Automatically shoots targets inside FOV",
     false,
     function(val)
         Config.AutoShoot = val
@@ -2758,7 +2758,7 @@ local TglAutoShoot = CatPlayer:CreateToggle(
 
 CatPlayer:CreateSlider(
     "FOV Size",
-    "Resize Auto Shoot FOV circle (color adapts to active theme)",
+    "Adjust the Auto Shoot FOV size",
     25, 600, 150, 5,
     function(val)
         AutoShootController.UpdateFOVSize(val)
@@ -2767,7 +2767,7 @@ CatPlayer:CreateSlider(
 
 CatPlayer:CreateKeybind(
     "Auto Shoot Keybind",
-    "Toggle Auto Shoot on/off (default None)",
+    "Toggle Auto Shoot with a key",
     Enum.KeyCode.Unknown,
     function(_, isPressed)
         if isPressed and TglAutoShoot then
@@ -2778,7 +2778,7 @@ CatPlayer:CreateKeybind(
 
 CatPlayer:CreateKeybind(
     "Change Target Body Part",
-    "Cycle Auto Shoot target body part (Head, Torso, Hands, Legs)",
+    "Cycle target body part",
     Enum.KeyCode.Unknown,
     function(_, isPressed)
         if isPressed then
@@ -2790,7 +2790,7 @@ CatPlayer:CreateKeybind(
 local CatCombat = UtilitiesTab:CreateCategory("Combat & Survival", true, 2)
 CatCombat:CreateToggle(
     "Auto Bandage",
-    "Auto-uses Bandage when HP <= 65% and missing >= 30 HP",
+    "Automatically heals when low on health",
     false,
     function(val)
         Config.AutoBandage = val
@@ -2799,7 +2799,7 @@ CatCombat:CreateToggle(
 )
 CatCombat:CreateToggle(
     "Anti Stun & Ragdoll",
-    "Clears Stun, RotateDisabled, and Ragdoll while preserving cutscenes & grabs",
+    "Prevents stuns and ragdolls",
     false,
     function(val)
         Config.AntiStunRagdoll = val
@@ -2808,7 +2808,7 @@ CatCombat:CreateToggle(
 )
 CatCombat:CreateToggle(
     "Auto Dodge",
-    "Auto-triggers Dodge tool when nearby attackers start a melee swing",
+    "Automatically dodges nearby melee attacks",
     false,
     function(val)
         Config.AutoDodge = val
