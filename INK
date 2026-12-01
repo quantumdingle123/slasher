@@ -2654,12 +2654,14 @@ local SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/q
 Window = SyntaxisLib:CreateWindow({
     Title = "Slasher",
     GameName = "INK Game",
-    GuiName = "SlasherINK_GUI",
+    GuiName = randomName(),
     Theme = Config.Theme,
     ShowLoader = true,
     LoaderLayout = "B",
     LoaderDuration = 2.2,
-    LoaderBlur = true,
+    LoaderBlur = false,
+    BackgroundBlur = false,
+    StatusBar = false,
     OnThemeChanged = function(themeName, themePalette)
         if type(themeName) == "string" and #themeName > 0 then
             Config.Theme = themeName
