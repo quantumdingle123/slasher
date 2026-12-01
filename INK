@@ -1,9 +1,3 @@
--- ==============================================================================
--- [ SLASHER // INK - MODULAR OPTIMIZED HUB ]
--- UI Library: SyntaxisLib v2.3.0 (https://github.com/quantumdingle123/GUILib)
--- Architecture: Round-Gated Lazy Lifecycle (Zero Idle Overhead)
--- ==============================================================================
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -20,9 +14,6 @@ if type(env.SlasherINKCleanup) == "function" then
     pcall(env.SlasherINKCleanup)
 end
 
--- ==============================================================================
--- [ RATE-LIMITED ERROR REPORTER (ZERO OVERHEAD ON SUCCESS PATH) ]
--- ==============================================================================
 local _errLastWarn = {}
 local function reportError(feature, err)
     local msg = tostring(err)
@@ -67,15 +58,12 @@ local function randomName()
     return HttpService:GenerateGUID(false):gsub("-", ""):sub(1, 12)
 end
 
--- ==============================================================================
--- [ SHARED RUNTIME STATE & CONFIG ]
--- ==============================================================================
 local Alive = true
 local Window = nil
 local GlobalConnections = {}
 
 local Config = {
-    -- Mini Games
+
     RemoveInjury = false,
     DalgonaAntiCrack = false,
     DalgonaTapComplete = false,
@@ -89,20 +77,16 @@ local Config = {
     AntiRopeHit = false,
     GlassBridgeEsp = false,
     AutoPoleAim = false,
-    -- Utilities -> Player
+
     UniversalQTE = false,
     AutoShoot = false,
     AutoShootFOV = 150,
-    -- Utilities -> Combat & Survival
+
     AutoBandage = false,
     AntiStunRagdoll = false,
     AutoDodge = false
 }
 
--- ==============================================================================
--- [ ROUND-GATED LAZY LIFECYCLE MANAGER ]
--- Active = Feature.IsEnabled() AND Feature.IsRelevant()
--- ==============================================================================
 local Lifecycle = {
     CurrentGame = "",
     Features = {}
@@ -153,7 +137,6 @@ function Lifecycle.StopAll()
     end
 end
 
--- Watch workspace.Values.CurrentGame + key fallback world/player events
 local currentGameConn = nil
 local function bindCurrentGameValue(cg)
     if currentGameConn and currentGameConn.Connected then
@@ -230,9 +213,6 @@ table.insert(GlobalConnections, LocalPlayer.CharacterAdded:Connect(function(char
     Lifecycle.Refresh()
 end))
 
--- ==============================================================================
--- [ FEATURE 1: RED LIGHT, GREEN LIGHT — REMOVE INJURY ]
--- ==============================================================================
 do
     local BLOCKED = { InjuredWalking = true, Crawling = true, CantRun = true }
     local BASE_WS, SPRINT_WS = 14, 28
@@ -347,9 +327,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 2: DALGONA — UNIFIED ANTI-CRACK & TAP-COMPLETE ]
--- ==============================================================================
 do
     local DalgonaV2, DalgonaClientScript, origGetRadii = nil, nil, nil
     local hooked = false
@@ -464,9 +441,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 3: HIDE & SEEK — COMBINED ESP (EXIT, DOORS, KEYS, STAIRS) ]
--- ==============================================================================
 do
     local SHAPE_ICONS = {}
     local COLORS = {
@@ -883,9 +857,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 4: HIDE & SEEK — INFINITE STAMINA ]
--- ==============================================================================
 do
     local conns = {}
     local charConns = {}
@@ -947,9 +918,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 5: PENTATHLON — AUTO PENTATHLON ]
--- ==============================================================================
 do
     local DDAKJI_SEQ = {
         { Power = 0.55, Offset = Vector2.new(0.35, -0.35) },
@@ -1235,9 +1203,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 6: JUMP ROPE — ANTI ROPE HIT ]
--- ==============================================================================
 do
     local conns = {}
     local charConns = {}
@@ -1297,9 +1262,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 7: GLASS BRIDGE — GLASS BRIDGE ESP ]
--- ==============================================================================
 do
     local SAFE_COLOR = Color3.fromRGB(45, 220, 110)
     local BREAK_COLOR = Color3.fromRGB(235, 55, 55)
@@ -1409,9 +1371,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 8: SKY SQUID GAME — AUTO POLE AIM (ZERO-IDLE RENDERSTEP) ]
--- ==============================================================================
 do
     local STEP_NAME = "SlasherSkySquidPoleAim"
     local MAX_DIST, PREDICTION, EXTRA_HOLD, FALLBACK_DUR = 95, 0.14, 0.08, 1.8
@@ -1570,9 +1529,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 9: UTILITIES -> PLAYER — UNIVERSAL QTE ]
--- ==============================================================================
 do
     local conns, guiConns = {}, {}
     local SharedFunctions, HBGQTE, origSetUpButton = nil, nil, nil
@@ -1886,9 +1842,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 10: UTILITIES -> PLAYER — AUTO SHOOT (ADAPTIVE THEME FOV) ]
--- ==============================================================================
 local AutoShootController = {}
 do
     local BODY_PARTS = {
@@ -2220,9 +2173,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 11: UTILITIES -> COMBAT & SURVIVAL — AUTO BANDAGE (EVENT-DRIVEN) ]
--- ==============================================================================
 do
     local HEALTH_PCT, MIN_MISSING, COOLDOWN = 0.65, 30, 1.5
     local healing, lastHealTime = false, 0
@@ -2353,9 +2303,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 12: UTILITIES -> COMBAT & SURVIVAL — ANTI STUN & RAGDOLL ]
--- ==============================================================================
 do
     local RagdollModule = nil
     local conns, charConns = {}, {}
@@ -2437,9 +2384,6 @@ do
     })
 end
 
--- ==============================================================================
--- [ FEATURE 13: UTILITIES -> COMBAT & SURVIVAL — AUTO DODGE (TOOL-GATED) ]
--- ==============================================================================
 do
     local RANGE, COOLDOWN = 10, 0.65
     local lastDodge = 0
@@ -2640,17 +2584,15 @@ do
     })
 end
 
--- ==============================================================================
--- [ LOAD SYNTAXISLIB v2.3.0 & BUILD UI ]
--- ==============================================================================
 local SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/quantumdingle123/GUILib/main/SyntaxisLib.lua"))()
 
 Window = SyntaxisLib:CreateWindow({
     Title = "Slasher",
-    GameName = "INK",
+    GameName = "INK Game",
     GuiName = "SlasherINK_GUI",
     Theme = "Sapphire",
     ShowLoader = true,
+    LoaderLayout = "B",
     LoaderDuration = 2.2,
     LoaderBlur = true,
     OnThemeChanged = function(_, themePalette)
@@ -2658,9 +2600,6 @@ Window = SyntaxisLib:CreateWindow({
     end
 })
 
--- ------------------------------------------------------------------------------
--- SIDEBAR 1: Main | Page Title: Mini Games
--- ------------------------------------------------------------------------------
 local MainTab = Window:CreateTab("Main", "Mini Games")
 
 local CatRLGL = MainTab:CreateCategory("Red Light, Green Light", true, 1)
@@ -2794,9 +2733,6 @@ CatSkySquid:CreateToggle(
     end
 )
 
--- ------------------------------------------------------------------------------
--- SIDEBAR 2: Utilities | Page Title: Extra
--- ------------------------------------------------------------------------------
 local UtilitiesTab = Window:CreateTab("Utilities", "Extra")
 
 local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 1)
@@ -2880,18 +2816,12 @@ CatCombat:CreateToggle(
     end
 )
 
--- ------------------------------------------------------------------------------
--- SIDEBAR 3: Settings
--- ------------------------------------------------------------------------------
 Window:CreateSettingsTab("Settings", "Settings", {
     OnThemeSelected = function()
         AutoShootController.SyncThemeColor(Window:GetActiveTheme())
     end
 })
 
--- ==============================================================================
--- [ CLEANUP & INITIALIZE ]
--- ==============================================================================
 local origWindowDestroy = Window.Destroy
 local cleanedUp = false
 
