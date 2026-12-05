@@ -1605,286 +1605,251 @@ do
 end
 
 do
-    local conns, guiConns = {}, {}
-    local SharedFunctions, HBGQTE, origSetUpButton = nil, nil, nil
-    local hooked = false
+    local MIN_WIN_PROG, MAX_WIN_PROG, POLL_INTERVAL = 0.25, 0.75, 0.02
+    local HBGQTE = nil
+    local rng = Random.new()
+    local scheduled = setmetatable({}, { __mode = "k" })
+    local loopToken = 0
 
-    local GONGGI_KEYS = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four }
-
-    local function isMobileClient()
-        if SharedFunctions and type(SharedFunctions.IsMobile) == "function" then
-            local ok, res = pcall(SharedFunctions.IsMobile)
-            if ok then return res == true end
+    local function triggerRingEntry(key, entry)
+        local inner = entry.Inner
+        local qteMain = inner and inner:FindFirstChild("QTEMain")
+        local btnHolder = qteMain and qteMain:FindFirstChild("Button")
+        local mainBtn = btnHolder and btnHolder:FindFirstChild("Main")
+        if mainBtn and mainBtn:IsA("GuiButton") and mainBtn.Interactable and type(firesignal) == "function" then
+            pcall(firesignal, mainBtn.MouseButton1Down)
+            return
         end
-        return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-    end
-
-    local function fireSig(signal, ...)
-        if type(firesignal) == "function" then pcall(firesignal, signal, ...); return true end
-        if type(getconnections) == "function" then
-            for _, c in ipairs(getconnections(signal)) do
-                if c.Function then task.spawn(c.Function, ...) end
-            end
-            return true
+        if HBGQTE and HBGQTE.ActiveButtons and HBGQTE.ActiveButtons[key] == entry then
+            HBGQTE.ActiveButtons[key] = nil
         end
-        return false
-    end
-
-    local function nativeTouchTap(x, y)
-        local cam = Workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-        local pos = Vector3.new(x or (vp.X * 0.5), y or (vp.Y * 0.5), 0)
-        local ft = { UserInputType = Enum.UserInputType.Touch, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = pos }
-        fireSig(UserInputService.InputBegan, ft, false)
-        task.defer(function() ft.UserInputState = Enum.UserInputState.End; fireSig(UserInputService.InputEnded, ft, false) end)
-    end
-
-    local function nativePCKey(keyCode)
-        fireSig(UserInputService.InputBegan, { UserInputType = Enum.UserInputType.Keyboard, UserInputState = Enum.UserInputState.Begin, KeyCode = keyCode, Position = Vector3.zero }, false)
-    end
-
-    local function nativeScreenTap()
-        if isMobileClient() then nativeTouchTap(); return end
-        fireSig(UserInputService.InputBegan, { UserInputType = Enum.UserInputType.MouseButton1, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.zero }, false)
-    end
-
-    local function tapLeftOrRight(side)
-        if isMobileClient() then
-            local cam = Workspace.CurrentCamera
-            local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-            nativeTouchTap((side == "Left") and (vp.X * 0.25) or (vp.X * 0.75), vp.Y * 0.5)
-        else
-            nativePCKey((side == "Left") and Enum.KeyCode.A or Enum.KeyCode.D)
+        if HBGQTE and type(HBGQTE.Pressed) == "function" then
+            task.spawn(HBGQTE.Pressed, false, entry)
         end
     end
 
-    local function pentFallbackAllowed()
-        return Alive and Config.UniversalQTE and not Config.AutoPentathlon
-    end
-
-    local function hookGonggi(ui)
-        local qteScreen = ui:WaitForChild("QTEScreen", 5)
-        if not qteScreen then return end
-        local solving = false
-        local function solve()
-            if solving or not (pentFallbackAllowed() and qteScreen.Visible) then return end
-            solving = true
-            task.wait(0.12)
-            local mb = qteScreen:FindFirstChild("MainBar")
-            local contents = mb and mb:FindFirstChild("ButtonContents")
-            local inner = contents and contents:FindFirstChild("Inner")
-            local mobileButtons = ui:FindFirstChild("MobileButtons")
-            if inner then
-                local items = {}
-                for _, ch in ipairs(inner:GetChildren()) do
-                    if ch:IsA("ImageLabel") and ch.Visible then table.insert(items, ch) end
-                end
-                table.sort(items, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
-                for _, item in ipairs(items) do
-                    if not (pentFallbackAllowed() and qteScreen.Visible and ui.Parent) then break end
-                    local idx = item:GetAttribute("InputType") or 1
-                    if isMobileClient() and mobileButtons then
-                        local btn = mobileButtons:FindFirstChild(tostring(idx))
-                        if btn and btn:IsA("GuiButton") then fireSig(btn.MouseButton1Click) end
-                    elseif GONGGI_KEYS[idx] then
-                        nativePCKey(GONGGI_KEYS[idx])
-                    end
-                    task.wait(0.09)
-                end
-            end
-            solving = false
+    local function handlePrompt(key, entry, myToken)
+        if scheduled[entry] then return end
+        if type(entry) ~= "table" or not entry.StartedAt or not entry.Duration then return end
+        if type(entry.Data) == "table" and type(entry.Data.Halloween2026Prompt) == "string" then
+            scheduled[entry] = true
+            return
         end
-        table.insert(guiConns, qteScreen:GetPropertyChangedSignal("Visible"):Connect(solve))
-        if qteScreen.Visible then task.spawn(solve) end
-    end
+        scheduled[entry] = true
 
-    local function hookFlyingStone(ui)
-        local slider = ui:WaitForChild("SliderMinigame", 5)
-        local mb = slider and slider:WaitForChild("MainBar", 5)
-        local mover = mb and mb:WaitForChild("PlayerMover", 5)
-        if not (slider and mover) then return end
-        local fired = false
-        local c
-        c = RunService.RenderStepped:Connect(function()
-            if not (ui and ui.Parent) then if c then c:Disconnect() end; return end
-            if not (pentFallbackAllowed() and slider.Visible) then fired = false; return end
-            if not fired and math.abs(mover.Position.X.Scale - 0.5) <= 0.014 then
-                fired = true
-                nativeScreenTap()
-            end
-        end)
-        table.insert(guiConns, c)
-    end
+        local duration = entry.Duration
+        local openTime = duration / 2.15
+        local closeTime = duration / 1.75
+        local targetElapsed = openTime + (closeTime - openTime) * rng:NextNumber(MIN_WIN_PROG, MAX_WIN_PROG)
 
-    local function hookSpinningTop(ui)
-        local spinCircle = ui:WaitForChild("SpinCircle", 5)
-        local slider = ui:WaitForChild("SliderMinigame", 5)
-        if spinCircle then
-            local spinning = false
-            local function runSpin()
-                if spinning or not (pentFallbackAllowed() and spinCircle.Visible) then return end
-                spinning = true
-                local mc = spinCircle:FindFirstChild("MainCircle")
-                if mc then
-                    local inputType = isMobileClient() and Enum.UserInputType.Touch or Enum.UserInputType.MouseButton1
-                    local angle, holding = 0, false
-                    while pentFallbackAllowed() and spinCircle.Parent and spinCircle.Visible do
-                        local pos, size = mc.AbsolutePosition, mc.AbsoluteSize
-                        local cx, cy = pos.X + size.X * 0.5, pos.Y + size.Y * 0.5
-                        local r = math.min(size.X, size.Y) * 0.3
-                        local pt = Vector3.new(cx + math.cos(angle) * r, cy + math.sin(angle) * r, 0)
-                        if not holding then
-                            holding = true
-                            fireSig(UserInputService.InputBegan, { UserInputType = inputType, UserInputState = Enum.UserInputState.Begin, KeyCode = Enum.KeyCode.Unknown, Position = pt }, false)
-                        else
-                            fireSig(UserInputService.InputChanged, { UserInputType = isMobileClient() and Enum.UserInputType.Touch or Enum.UserInputType.MouseMovement, UserInputState = Enum.UserInputState.Change, KeyCode = Enum.KeyCode.Unknown, Position = pt }, false)
-                        end
-                        angle += 0.45
-                        RunService.RenderStepped:Wait()
-                    end
-                    if holding then
-                        fireSig(UserInputService.InputEnded, { UserInputType = inputType, UserInputState = Enum.UserInputState.End, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.zero }, false)
-                    end
-                end
-                spinning = false
-            end
-            table.insert(guiConns, spinCircle:GetPropertyChangedSignal("Visible"):Connect(runSpin))
-            if spinCircle.Visible then task.spawn(runSpin) end
-        end
-        if slider then
-            local mb = slider:FindFirstChild("MainBar")
-            local mover = mb and mb:FindFirstChild("PlayerMover")
-            if mover then
-                local lastTap = 0
-                local c
-                c = RunService.RenderStepped:Connect(function()
-                    if not (ui and ui.Parent) then if c then c:Disconnect() end; return end
-                    if not (pentFallbackAllowed() and slider.Visible) then return end
-                    if os.clock() - lastTap < 0.06 then return end
-                    local x = mover.Position.X.Scale
-                    if x < 0.48 then lastTap = os.clock(); tapLeftOrRight("Right")
-                    elseif x > 0.52 then lastTap = os.clock(); tapLeftOrRight("Left") end
-                end)
-                table.insert(guiConns, c)
-            end
-        end
-    end
-
-    local function hookSurgeryRhythm(ui)
-        local frame = ui:WaitForChild("RhythmGameFrame", 5)
-        local clipper = frame and frame:WaitForChild("Clipper", 5)
-        if not clipper then return end
-        local hitNotes = setmetatable({}, { __mode = "k" })
-        local c
-        c = RunService.RenderStepped:Connect(function()
-            if not (ui and ui.Parent) then if c then c:Disconnect() end; return end
-            if not (Alive and Config.UniversalQTE) then return end
-            for _, note in ipairs(clipper:GetChildren()) do
-                if note:IsA("GuiObject") and note.Visible and not hitNotes[note] then
-                    local x = note.Position.X.Scale
-                    if x <= 0.17 and x >= 0.09 then
-                        hitNotes[note] = true
-                        nativeScreenTap()
-                        break
-                    end
-                end
-            end
-        end)
-        table.insert(guiConns, c)
-    end
-
-    local function hookJumpRopeBalance(mainGui)
-        if not (mainGui:FindFirstChild("WarningLabel") and mainGui:FindFirstChild("Indicator")) then return end
         task.spawn(function()
-            task.wait(0.05)
-            while Alive and Config.UniversalQTE and mainGui and mainGui.Parent do
-                local warning = mainGui:FindFirstChild("WarningLabel")
-                local text = (warning and warning:IsA("TextLabel") and warning.Text:upper()) or ""
-                local side = nil
-                if text:find(">A<", 1, true) or text:find("LEFT", 1, true) then side = "Left"
-                elseif text:find(">D<", 1, true) or text:find("RIGHT", 1, true) then side = "Right"
-                else
-                    local ind = mainGui:FindFirstChild("Indicator")
-                    if ind and ind:IsA("GuiObject") then
-                        side = (ind.Position.X.Scale >= 0.5) and "Left" or "Right"
-                    end
+            while Alive and Config.UniversalQTE and loopToken == myToken do
+                local outer = entry.Outer
+                local inner = entry.Inner
+                if not (outer and outer.Parent and inner and inner.Parent) then return end
+                if outer:GetAttribute("PressedOnce") or inner:GetAttribute("Failed") then return end
+                if not (HBGQTE and HBGQTE.ActiveButtons and HBGQTE.ActiveButtons[key] == entry) then return end
+
+                local elapsed = tick() - entry.StartedAt
+                if elapsed >= closeTime then return end
+                if elapsed >= targetElapsed then
+                    triggerRingEntry(key, entry)
+                    return
                 end
-                if side then tapLeftOrRight(side) end
-                task.wait(0.08)
+                task.wait(0.015)
             end
         end)
-    end
-
-    local function watchContainer(container)
-        if not container then return end
-        local function inspect(child)
-            if child.Name == "Gonggi" then task.spawn(hookGonggi, child)
-            elseif child.Name == "FlyingStone" then task.spawn(hookFlyingStone, child)
-            elseif child.Name == "SpinningTop" then task.spawn(hookSpinningTop, child)
-            elseif child.Name == "SurgeryRhythm" then task.spawn(hookSurgeryRhythm, child)
-            elseif child.Name == "Main" and child:FindFirstChild("WarningLabel") then hookJumpRopeBalance(child) end
-        end
-        for _, ch in ipairs(container:GetChildren()) do inspect(ch) end
-        table.insert(conns, container.ChildAdded:Connect(inspect))
     end
 
     Lifecycle.Register("UniversalQTE", {
         IsEnabled = function() return Config.UniversalQTE end,
         Start = function()
-            disconnectList(conns)
-            disconnectList(guiConns)
-            local mods = ReplicatedStorage:FindFirstChild("Modules")
-            if mods then
-                local sfMod = mods:FindFirstChild("SharedFunctions")
-                if sfMod and not SharedFunctions then
-                    local ok, sf = safeCall("UniversalQTE.SF", require, sfMod)
-                    if ok then SharedFunctions = sf end
+            if not HBGQTE then
+                local mods = ReplicatedStorage:FindFirstChild("Modules")
+                local qteMod = mods and mods:FindFirstChild("HBGQTE")
+                if qteMod then
+                    local ok, mod = safeCall("UniversalQTE.HBGQTE", require, qteMod)
+                    if ok and type(mod) == "table" then HBGQTE = mod end
                 end
-                local qteMod = mods:FindFirstChild("HBGQTE")
-                if qteMod and not hooked then
-                    local ok, qte = safeCall("UniversalQTE.HBGQTE", require, qteMod)
-                    if ok and type(qte) == "table" and type(qte.SetUpButton) == "function" then
-                        HBGQTE = qte
-                        origSetUpButton = qte.SetUpButton
-                        qte.SetUpButton = function(duration, keyName, isConsole, data)
-                            origSetUpButton(duration, keyName, isConsole, data)
-                            if not (Alive and Config.UniversalQTE) then return end
-                            local entry = HBGQTE.ActiveButtons[keyName]
-                            if not entry then return end
-                            local greenStart = (duration or 2) / 2.15
-                            local maxWindow = (duration or 2) / 1.75
-                            local waitTime = math.min(greenStart + 0.03, maxWindow - 0.03)
-                            task.delay(math.max(waitTime, 0.01), function()
-                                if not (Alive and Config.UniversalQTE) then return end
-                                local current = HBGQTE.ActiveButtons[keyName]
-                                if current == entry and entry.Inner and entry.Inner.Parent and not entry.Inner:GetAttribute("Failed") then
-                                    HBGQTE.ActiveButtons[keyName] = nil
-                                    HBGQTE.Pressed(false, entry)
-                                end
-                            end)
+            end
+            loopToken += 1
+            local myToken = loopToken
+            table.clear(scheduled)
+            task.spawn(function()
+                while Alive and Config.UniversalQTE and loopToken == myToken do
+                    if HBGQTE and type(HBGQTE.ActiveButtons) == "table" then
+                        for key, entry in pairs(HBGQTE.ActiveButtons) do
+                            if not scheduled[entry] then
+                                handlePrompt(key, entry, myToken)
+                            end
                         end
-                        hooked = true
+                    end
+                    task.wait(POLL_INTERVAL)
+                end
+            end)
+        end,
+        Stop = function()
+            loopToken += 1
+            table.clear(scheduled)
+        end
+    })
+end
+
+do
+    local MIN_ZONE_PROG, MAX_ZONE_PROG = 0.25, 0.78
+    local rng = Random.new()
+    local conns, activeConns = {}, {}
+
+    local function angleDiff(targetRot, arrowRot)
+        return (targetRot - arrowRot + 180) % 360 - 180
+    end
+
+    local function triggerNativeButton(btn)
+        if type(firesignal) == "function" then
+            pcall(firesignal, btn.MouseButton1Click)
+            return
+        end
+        if type(getconnections) == "function" then
+            for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
+                if conn.Function then task.spawn(conn.Function) end
+            end
+        end
+    end
+
+    local function bindTugUI(screenGui)
+        disconnectList(activeConns)
+        if not (Alive and Config.AutoTugOfWar and screenGui and screenGui.Parent) then return end
+
+        local remake = screenGui:WaitForChild("TugofWarRemake", 5)
+        local circleBase = remake and remake:WaitForChild("CircleBase", 5)
+        if not circleBase then return end
+
+        local arrow = circleBase:WaitForChild("Arrow", 5)
+        local zone = circleBase:WaitForChild("Medium", 5)
+        local tapBtn = circleBase:WaitForChild("TextButton", 5)
+        local failCountdown = circleBase:FindFirstChild("CountdownText")
+        if not (arrow and zone and tapBtn) then return end
+
+        local halfWidth = 26
+        local rushShrinkApplied = false
+
+        local function syncBaseHalfWidth()
+            halfWidth = (LocalPlayer:GetAttribute("TugOfWarStrategy") == "Stall") and math.floor(26 * 0.8) or 26
+            rushShrinkApplied = false
+        end
+
+        syncBaseHalfWidth()
+
+        table.insert(activeConns, LocalPlayer:GetAttributeChangedSignal("TugOfWarStrategy"):Connect(syncBaseHalfWidth))
+        table.insert(activeConns, Workspace:GetAttributeChangedSignal("TugOfWarRush"):Connect(function()
+            local rushTeam = Workspace:GetAttribute("TugOfWarRush")
+            local myTeam = LocalPlayer:GetAttribute("TugOfWarTeamSide") or "TeamOne"
+            if rushTeam and rushTeam ~= myTeam and not rushShrinkApplied then
+                rushShrinkApplied = true
+                halfWidth = math.floor(halfWidth * 0.8)
+            end
+        end))
+
+        local prevArrowRot = arrow.Rotation
+        local lastZoneRot = zone.Rotation
+        local degPerFrame = 3
+        local framesInZone = 0
+        local targetFrame = nil
+        local pressedThisPass = false
+        local lastPressTime = 0
+
+        table.insert(activeConns, RunService.Heartbeat:Connect(function()
+            if not (Alive and Config.AutoTugOfWar) then return end
+            if not (screenGui.Parent and circleBase.Visible) then
+                framesInZone = 0
+                targetFrame = nil
+                pressedThisPass = false
+                return
+            end
+            if LocalPlayer:GetAttribute("TugOfWarPhase") ~= "QTE" then
+                framesInZone = 0
+                targetFrame = nil
+                pressedThisPass = false
+                return
+            end
+            if failCountdown and failCountdown.Visible then
+                framesInZone = 0
+                targetFrame = nil
+                pressedThisPass = false
+                return
+            end
+
+            local curArrow = arrow.Rotation
+            local curZone = zone.Rotation
+
+            local stepDeg = math.abs(angleDiff(curArrow, prevArrowRot))
+            if stepDeg > 0.1 and stepDeg < 60 then
+                degPerFrame = degPerFrame * 0.6 + stepDeg * 0.4
+            end
+            prevArrowRot = curArrow
+
+            if curZone ~= lastZoneRot then
+                lastZoneRot = curZone
+                framesInZone = 0
+                targetFrame = nil
+                pressedThisPass = false
+            end
+
+            local diff = math.abs(angleDiff(curZone, curArrow))
+            if diff <= halfWidth then
+                framesInZone += 1
+                if not pressedThisPass then
+                    if not targetFrame then
+                        local estWindow = (halfWidth * 2) / math.max(degPerFrame, 0.5)
+                        if estWindow >= 6 then
+                            local minF = math.max(2, math.floor(estWindow * MIN_ZONE_PROG))
+                            local maxF = math.max(minF, math.floor(estWindow * MAX_ZONE_PROG))
+                            targetFrame = rng:NextInteger(minF, maxF)
+                        else
+                            local maxF = math.max(1, math.floor(estWindow) - 1)
+                            targetFrame = rng:NextInteger(1, maxF)
+                        end
+                    end
+
+                    if framesInZone >= targetFrame and (os.clock() - lastPressTime) >= 0.08 then
+                        pressedThisPass = true
+                        lastPressTime = os.clock()
+                        triggerNativeButton(tapBtn)
                     end
                 end
+            else
+                framesInZone = 0
+                targetFrame = nil
+                pressedThisPass = false
             end
-            local pg = LocalPlayer:WaitForChild("PlayerGui")
-            for _, fname in ipairs({ "ImpactFrames", "OtherUIHolder", "UIHolderScreenInset" }) do
-                local f = pg:FindFirstChild(fname)
-                if f then watchContainer(f) end
-            end
-            table.insert(conns, pg.ChildAdded:Connect(function(ch)
-                if ch.Name == "ImpactFrames" or ch.Name == "OtherUIHolder" or ch.Name == "UIHolderScreenInset" then
-                    watchContainer(ch)
-                end
+        end))
+
+        table.insert(activeConns, screenGui.AncestryChanged:Connect(function(_, parent)
+            if not parent then disconnectList(activeConns) end
+        end))
+    end
+
+    Lifecycle.Register("AutoTugOfWar", {
+        IsEnabled = function() return Config.AutoTugOfWar end,
+        IsRelevant = function(cg)
+            if cg == "TugOfWar" then return true end
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            return pg ~= nil and pg:FindFirstChild("TugOfWarUIV2") ~= nil
+        end,
+        Start = function()
+            disconnectList(conns)
+            disconnectList(activeConns)
+            local pg = LocalPlayer:FindFirstChild("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
+            if not pg then return end
+            local existing = pg:FindFirstChild("TugOfWarUIV2")
+            if existing then task.spawn(bindTugUI, existing) end
+            table.insert(conns, pg.ChildAdded:Connect(function(child)
+                if child.Name == "TugOfWarUIV2" then task.spawn(bindTugUI, child) end
             end))
         end,
         Stop = function()
-            disconnectList(guiConns)
+            disconnectList(activeConns)
             disconnectList(conns)
-            if hooked and HBGQTE and origSetUpButton then
-                HBGQTE.SetUpButton = origSetUpButton
-            end
-            hooked = false
         end
     })
 end
