@@ -2873,9 +2873,8 @@ Window = SyntaxisLib:CreateWindow({
     ShowLoader = true,
     LoaderLayout = "B",
     LoaderDuration = 2.2,
-    LoaderBlur = false,
-    BackgroundBlur = false,
-    StatusBar = false,
+    LoaderBlur = true,
+    BackgroundBlur = true,
     OnThemeChanged = function(themeName, themePalette)
         if type(themeName) == "string" and #themeName > 0 then
             Config.Theme = themeName
