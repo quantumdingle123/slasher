@@ -93,6 +93,7 @@ local function randomName()
 end
 
 local Alive = true
+local SyntaxisLib = nil
 local Window = nil
 local GlobalConnections = {}
 
@@ -1909,7 +1910,7 @@ do
     local loopToken = 0
     local GunFunctions, GunsFolder, CombatModule, okCombat = nil, nil, nil, false
 
-    local fovGui, fovCircle, fovStroke, partLabel = nil, nil, nil, nil
+    local fovGui, partLabel, fovObj = nil, nil, nil
 
     local function getThemeAccent()
         if Window and type(Window.GetActiveTheme) == "function" then
@@ -1921,7 +1922,24 @@ do
         return Color3.fromRGB(255, 255, 255)
     end
 
-    local function ensureOverlay()
+    local function ensureFOV()
+        if fovObj then return fovObj end
+        if SyntaxisLib and type(SyntaxisLib.CreateFOV) == "function" then
+            local ok, obj = safeCall("AutoShoot.CreateFOV", SyntaxisLib.CreateFOV, SyntaxisLib, {
+                Window = Window,
+                Enabled = Config.AutoShoot and Config.AutoShootShowFOV,
+                Radius = math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420),
+                SyncTheme = true,
+                Parent = getHiddenParent()
+            })
+            if ok and obj then
+                fovObj = obj
+            end
+        end
+        return fovObj
+    end
+
+    local function ensureBannerOverlay()
         if fovGui and fovGui.Parent then return end
         fovGui = Instance.new("ScreenGui")
         fovGui.Name = randomName()
@@ -1932,24 +1950,6 @@ do
             pcall(syn.protect_gui, fovGui)
         end
         fovGui.Parent = getHiddenParent()
-
-        fovCircle = Instance.new("Frame")
-        fovCircle.Name = randomName()
-        fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
-        fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
-        fovCircle.BackgroundTransparency = 1
-        fovCircle.Visible = false
-        fovCircle.Parent = fovGui
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(1, 0)
-        corner.Parent = fovCircle
-
-        fovStroke = Instance.new("UIStroke")
-        fovStroke.Color = getThemeAccent()
-        fovStroke.Thickness = 1.2
-        fovStroke.Transparency = 0.35
-        fovStroke.Parent = fovCircle
 
         partLabel = Instance.new("TextLabel")
         partLabel.Name = randomName()
@@ -1968,7 +1968,7 @@ do
     end
 
     local function showBodyPartBanner(text)
-        ensureOverlay()
+        ensureBannerOverlay()
         notifToken += 1
         local token = notifToken
         if activeFadeTween then
@@ -1998,24 +1998,22 @@ do
     end
 
     function AutoShootController.SyncThemeColor(themePalette)
-        if fovStroke and fovStroke.Parent then
-            local accent = (type(themePalette) == "table" and typeof(themePalette.Accent) == "Color3")
-                and themePalette.Accent or getThemeAccent()
-            fovStroke.Color = accent
+        if fovObj and type(fovObj.ApplyTheme) == "function" then
+            pcall(fovObj.ApplyTheme, fovObj, themePalette or (Window and Window:GetActiveTheme()))
         end
     end
 
     function AutoShootController.UpdateFOVSize(radius)
-        Config.AutoShootFOV = math.clamp(tonumber(radius) or 150, 25, 600)
-        if fovCircle and fovCircle.Parent then
-            fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
+        Config.AutoShootFOV = math.clamp(tonumber(radius) or 150, 36, 420)
+        if fovObj and type(fovObj.SetRadius) == "function" then
+            pcall(fovObj.SetRadius, fovObj, Config.AutoShootFOV)
         end
     end
 
     function AutoShootController.SetShowFOV(vis)
         Config.AutoShootShowFOV = vis == true
-        if fovCircle and fovCircle.Parent then
-            fovCircle.Visible = Config.AutoShoot and Config.AutoShootShowFOV
+        if fovObj and type(fovObj.SetEnabled) == "function" then
+            pcall(fovObj.SetEnabled, fovObj, Config.AutoShoot and Config.AutoShootShowFOV)
         end
     end
 
@@ -2139,7 +2137,11 @@ do
         Start = function()
             disconnectList(conns)
             table.clear(trackedModels)
-            ensureOverlay()
+            local fov = ensureFOV()
+            if fov then
+                pcall(fov.SetRadius, fov, math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420))
+                pcall(fov.SetEnabled, fov, Config.AutoShootShowFOV)
+            end
 
             if not GunFunctions then
                 local mods = ReplicatedStorage:FindFirstChild("Modules")
@@ -2161,18 +2163,6 @@ do
             end
             table.insert(conns, Workspace.DescendantAdded:Connect(registerHumanoid))
             table.insert(conns, Workspace.DescendantRemoving:Connect(unregisterInstance))
-
-            fovCircle.Visible = Config.AutoShoot and Config.AutoShootShowFOV
-            table.insert(conns, RunService.RenderStepped:Connect(function()
-                local cam = Workspace.CurrentCamera
-                if cam and fovCircle and fovCircle.Parent then
-                    local vp = cam.ViewportSize
-                    fovCircle.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
-                    fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
-                    fovCircle.Visible = Config.AutoShoot and Config.AutoShootShowFOV
-                    fovStroke.Color = getThemeAccent()
-                end
-            end))
 
             loopToken += 1
             local myToken = loopToken
@@ -2217,12 +2207,18 @@ do
             loopToken += 1
             disconnectList(conns)
             table.clear(trackedModels)
-            if fovCircle and fovCircle.Parent then fovCircle.Visible = false end
+            if fovObj and type(fovObj.SetEnabled) == "function" then
+                pcall(fovObj.SetEnabled, fovObj, false)
+            end
         end,
         Destroy = function()
             loopToken += 1
             disconnectList(conns)
             table.clear(trackedModels)
+            if fovObj and type(fovObj.Destroy) == "function" then
+                pcall(fovObj.Destroy, fovObj)
+            end
+            fovObj = nil
             if fovGui and fovGui.Parent then fovGui:Destroy() end
         end
     })
@@ -2656,243 +2652,118 @@ do
 end
 
 do
-    local ROLE_STYLES = {
-        Hunter   = { Label = "HUNTER",    Color = Color3.fromRGB(255, 45, 65)  },
-        Guard    = { Label = "GUARD",     Color = Color3.fromRGB(255, 65, 165) },
-        NPCGuard = { Label = "NPC GUARD", Color = Color3.fromRGB(255, 135, 35) },
-        Rebel    = { Label = "REBEL",     Color = Color3.fromRGB(45, 210, 255) },
-        Infected = { Label = "INFECTED",  Color = Color3.fromRGB(140, 255, 60) },
-        Enemy    = { Label = "ENEMY",     Color = Color3.fromRGB(255, 225, 45) }
-    }
+    local GUARD_ICON = "rbxassetid://83349780085312"
+    local CONTESTANT_ICON = "rbxassetid://132745507722031"
+    local espObj = nil
+    local addedNpcs = {}
+    local npcConns = {}
 
-    local PVP_GAMES = {
-        LightsOut = true,
-        SkySquidGame = true,
-        FinalDinner = true,
-        SquidGame = true,
-        Mingle = true,
-        Battleground = true
-    }
-
-    local MAX_HIGHLIGHTS = 28
-    local holder = nil
-    local espEntries = {}
-    local loopToken = 0
-
-    local function ensureHolder()
-        if not (holder and holder.Parent) then
-            holder = Instance.new("Folder")
-            holder.Name = randomName()
-            holder.Parent = getHiddenParent()
+    local function isGuardTarget(model, plr)
+        if plr and plr:GetAttribute("IsGuard") == true then return true end
+        if model then
+            if model:FindFirstChild("TypeOfGuard") ~= nil or model:GetAttribute("IsGuard") == true then
+                return true
+            end
         end
+        return false
     end
 
-    local function isAliveCombatModel(model)
-        if not (model and model.Parent and model:IsA("Model")) then return false end
-        if model:FindFirstChild("Dead")
-            or model:FindFirstChild("SafeRedLightGreenLight")
-            or model:FindFirstChildOfClass("ForceField")
-            or model:GetAttribute("PeabertSpawning") then
+    local function isCombatNpc(model)
+        if not (model and model:IsA("Model") and model.Parent) then return false end
+        if Players:GetPlayerFromCharacter(model) ~= nil then return false end
+        local guardTag = model:FindFirstChild("TypeOfGuard")
+        if guardTag and guardTag:IsA("StringValue") and guardTag.Value == "LobbyGuard" then
             return false
         end
         local hum = model:FindFirstChildOfClass("Humanoid")
-        return hum ~= nil and hum.Parent ~= nil and hum.Health > 0 and hum.MaxHealth > 0
+        if not (hum and hum.Health > 0) or model:FindFirstChild("Dead") then return false end
+        return guardTag ~= nil or model:GetAttribute("RebelAlly") == true or model:GetAttribute("IsAI") == true
     end
 
-    local function classifyTarget(myChar, model, currentGame)
-        if model == myChar or Workspace:GetAttribute("IsLobby") == true then return nil end
-        if not isAliveCombatModel(model) then return nil end
-
-        local guardTag = model:FindFirstChild("TypeOfGuard")
-        if guardTag and guardTag:IsA("StringValue") and guardTag.Value == "LobbyGuard" then
-            return nil
-        end
-
-        local targetPlr = Players:GetPlayerFromCharacter(model)
-
-        local myEventTeam = myChar and myChar:GetAttribute("Halloween2026Team")
-        if myEventTeam == "Survivor" or myEventTeam == "Infected" then
-            local targetTeam = model:GetAttribute("Halloween2026Team")
-            if myEventTeam == "Survivor" and targetTeam == "Infected" then return "Infected"
-            elseif myEventTeam == "Infected" and targetTeam == "Survivor" then return "Enemy" end
-            return nil
-        end
-
-        if currentGame == "HideAndSeek" or Workspace:FindFirstChild("HideAndSeekMap") then
-            local myHunter = LocalPlayer:GetAttribute("IsHunter") == true or (myChar and myChar:GetAttribute("IsHunter") == true)
-            local targetHunter = (targetPlr and targetPlr:GetAttribute("IsHunter") == true) or model:GetAttribute("IsHunter") == true
-            if not myHunter and targetHunter then return "Hunter"
-            elseif myHunter and not targetHunter and targetPlr then return "Enemy" end
-            return nil
-        end
-
-        local myGuard = LocalPlayer:GetAttribute("IsGuard") == true
-        local isRebelFight = Workspace:GetAttribute("RebelFight") == true
-        local targetIsPlayerGuard = targetPlr ~= nil and targetPlr:GetAttribute("IsGuard") == true
-        local targetIsNpcGuard = (targetPlr == nil) and (guardTag ~= nil)
-
-        if not myGuard then
-            if targetIsPlayerGuard or (targetPlr and model:FindFirstChild("PlayerCanKill")) then return "Guard" end
-            if targetIsNpcGuard and not model:GetAttribute("RebelAlly") then return "NPCGuard" end
-        else
-            if targetIsPlayerGuard or targetIsNpcGuard or model:GetAttribute("CantBeShotByGuards") then return nil end
-            if model:GetAttribute("RebelAlly") then return "Rebel" end
-            if targetPlr and (isRebelFight or model:FindFirstChild("GuardCanKill") or LocalPlayer:GetAttribute("CAN_TEAMKILL")) then
-                return "Rebel"
-            end
-        end
-
-        if targetPlr then
-            if model:FindFirstChild("CanBeFriendlyFired") or LocalPlayer:GetAttribute("CAN_TEAMKILL") then return "Enemy" end
-            if not isRebelFight and PVP_GAMES[currentGame] then return "Enemy" end
-        else
-            if model:GetAttribute("IsAI") == true and not model:GetAttribute("RebelAlly") then return "Enemy" end
-        end
-
-        return nil
+    local function trackNpc(model)
+        if not (espObj and isCombatNpc(model)) or addedNpcs[model] then return end
+        local icon = isGuardTarget(model, nil) and GUARD_ICON or CONTESTANT_ICON
+        addedNpcs[model] = true
+        pcall(espObj.AddTarget, espObj, model, { Icon = icon })
     end
 
-    local function removeEntry(model)
-        local entry = espEntries[model]
-        if not entry then return end
-        if entry.Highlight then pcall(entry.Highlight.Destroy, entry.Highlight) end
-        if entry.Billboard then pcall(entry.Billboard.Destroy, entry.Billboard) end
-        espEntries[model] = nil
-    end
-
-    local function clearAll()
-        for model in pairs(espEntries) do removeEntry(model) end
-    end
-
-    local function applyEntry(model, role, dist, allowHighlight)
-        local style = ROLE_STYLES[role]
-        if not style then return end
-        ensureHolder()
-
-        local entry = espEntries[model]
-        if not entry then
-            entry = {}
-            espEntries[model] = entry
-        end
-        entry.Role = role
-
-        if allowHighlight then
-            local hl = entry.Highlight
-            if not (hl and hl.Parent) then
-                hl = Instance.new("Highlight")
-                hl.Name = randomName()
-                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                hl.Parent = holder
-                entry.Highlight = hl
-            end
-            hl.Adornee = model
-            hl.FillColor = style.Color
-            hl.OutlineColor = style.Color
-            hl.FillTransparency = 0.55
-            hl.OutlineTransparency = 0
-        elseif entry.Highlight then
-            pcall(entry.Highlight.Destroy, entry.Highlight)
-            entry.Highlight = nil
-        end
-
-        local adornee = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
-        if adornee and adornee:IsA("BasePart") then
-            local bb = entry.Billboard
-            if not (bb and bb.Parent) then
-                bb = Instance.new("BillboardGui")
-                bb.Name = randomName()
-                bb.AlwaysOnTop = true
-                bb.Size = UDim2.fromOffset(120, 20)
-                bb.StudsOffsetWorldSpace = Vector3.new(0, 2.4, 0)
-                bb.MaxDistance = 0
-                bb.ResetOnSpawn = false
-                bb.Parent = holder
-
-                local lbl = Instance.new("TextLabel")
-                lbl.Name = randomName()
-                lbl.BackgroundTransparency = 1
-                lbl.Size = UDim2.fromScale(1, 1)
-                lbl.Font = Enum.Font.GothamBold
-                lbl.TextSize = 11
-                lbl.TextStrokeTransparency = 0.25
-                lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-                lbl.Parent = bb
-
-                entry.Billboard = bb
-                entry.Label = lbl
-            end
-            bb.Adornee = adornee
-            entry.Label.TextColor3 = style.Color
-            entry.Label.Text = dist and string.format("%s (%dm)", style.Label, math.floor(dist + 0.5)) or style.Label
+    local function untrackNpc(model)
+        if not addedNpcs[model] then return end
+        addedNpcs[model] = nil
+        if espObj then
+            pcall(espObj.RemoveTarget, espObj, model)
         end
     end
 
-    local function stepESP()
-        local live = Workspace:FindFirstChild("Live")
-        local myChar = LocalPlayer.Character
-        if not (live and myChar) then
-            clearAll()
-            return
+    local function clearNpcTracking()
+        disconnectList(npcConns)
+        for model in pairs(addedNpcs) do
+            if espObj then pcall(espObj.RemoveTarget, espObj, model) end
+            addedNpcs[model] = nil
         end
+    end
 
-        local myRoot = myChar:FindFirstChild("HumanoidRootPart")
-        local myPos = myRoot and myRoot.Position
-        local currentGame = readCurrentGame()
-
-        local candidates = {}
-        local activeSet = {}
-
-        for _, model in ipairs(live:GetChildren()) do
-            if model:IsA("Model") then
-                local role = classifyTarget(myChar, model, currentGame)
-                if role then
-                    local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
-                    local dist = (myPos and root) and (root.Position - myPos).Magnitude or math.huge
-                    activeSet[model] = true
-                    table.insert(candidates, { Model = model, Role = role, Dist = dist })
+    local function ensureESP()
+        if espObj then return espObj end
+        if SyntaxisLib and type(SyntaxisLib.CreateESP) == "function" then
+            local ok, obj = safeCall("UniversalESP.CreateESP", SyntaxisLib.CreateESP, SyntaxisLib, {
+                Window = Window,
+                Enabled = true,
+                ShowIcon = true,
+                ShowHealthBar = true,
+                ShowCorners = true,
+                IncludeNPCs = false,
+                SyncTheme = true,
+                Parent = getHiddenParent(),
+                GetIcon = function(info)
+                    local model = info and info.Model
+                    local plr = info and info.Player
+                    if isGuardTarget(model, plr) then
+                        return GUARD_ICON
+                    end
+                    return CONTESTANT_ICON
                 end
+            })
+            if ok and obj then
+                espObj = obj
             end
         end
-
-        table.sort(candidates, function(a, b) return a.Dist < b.Dist end)
-
-        for i, item in ipairs(candidates) do
-            applyEntry(item.Model, item.Role, item.Dist < 1e6 and item.Dist or nil, i <= MAX_HIGHLIGHTS)
-        end
-
-        for model in pairs(espEntries) do
-            if not activeSet[model] or not model.Parent then
-                removeEntry(model)
-            end
-        end
+        return espObj
     end
 
     Lifecycle.Register("UniversalESP", {
         IsEnabled = function() return Config.UniversalESP end,
         Start = function()
-            ensureHolder()
-            loopToken += 1
-            local myToken = loopToken
-            task.spawn(function()
-                while Alive and Config.UniversalESP and loopToken == myToken do
-                    safeCall("UniversalESP", stepESP)
-                    task.wait(0.25)
-                end
-            end)
+            local esp = ensureESP()
+            if not esp then return end
+            pcall(esp.SetEnabled, esp, true)
+            clearNpcTracking()
+            local live = Workspace:FindFirstChild("Live")
+            if live then
+                for _, m in ipairs(live:GetChildren()) do trackNpc(m) end
+                table.insert(npcConns, live.ChildAdded:Connect(function(m)
+                    task.defer(trackNpc, m)
+                end))
+                table.insert(npcConns, live.ChildRemoved:Connect(untrackNpc))
+            end
         end,
         Stop = function()
-            loopToken += 1
-            clearAll()
+            clearNpcTracking()
+            if espObj and type(espObj.SetEnabled) == "function" then
+                pcall(espObj.SetEnabled, espObj, false)
+            end
         end,
         Destroy = function()
-            loopToken += 1
-            clearAll()
-            if holder and holder.Parent then pcall(holder.Destroy, holder) end
+            clearNpcTracking()
+            if espObj and type(espObj.Destroy) == "function" then
+                pcall(espObj.Destroy, espObj)
+            end
+            espObj = nil
         end
     })
 end
 
-local SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/quantumdingle123/GUILib/main/SyntaxisLib.lua"))()
+SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/quantumdingle123/GUILib/main/SyntaxisLib.lua"))()
 if SyntaxisLib and SyntaxisLib.Utils then
     SyntaxisLib.Utils.GetSafeParent = function()
         return getHiddenParent()
@@ -3125,7 +2996,7 @@ CatPlayer:CreateToggle(
 CatPlayer:CreateSlider(
     "FOV Size",
     "Adjust the Auto Shoot FOV size",
-    25, 600, Config.AutoShootFOV, 5,
+    36, 420, math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420), 4,
     function(val)
         AutoShootController.UpdateFOVSize(val)
         saveConfig()
