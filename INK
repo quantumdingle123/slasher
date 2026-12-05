@@ -116,6 +116,10 @@ local Config = {
     AutoPoleAim = false,
     UniversalQTE = false,
     UniversalESP = false,
+    Aimbot = false,
+    AimbotKey = "Unknown",
+    AimbotSmoothness = 0.25,
+    HardLockKey = "Unknown",
     AutoShoot = false,
     AutoShootShowFOV = false,
     AutoShootFOV = 150,
@@ -1892,6 +1896,7 @@ do
 end
 
 local AutoShootController = {}
+local AimController = {}
 do
     local BODY_PARTS = {
         { Label = "Head", Candidates = { "Head" } },
@@ -2057,6 +2062,8 @@ do
         return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
     end
 
+    AutoShootController.ResolveBodyPart = resolveBodyPart
+
     local function canDamageTarget(myChar, model, hum, gunModel)
         if not model or model == myChar or not model:IsA("Model") then return false end
         if model:FindFirstChild("Dead")
@@ -2112,6 +2119,18 @@ do
     local function getTargetInFOV(myChar, origin, maxDist, gunModel)
         local cam = Workspace.CurrentCamera
         if not cam then return nil end
+
+        local hlModel = AimController.GetHardLockModel and AimController.GetHardLockModel()
+        if hlModel and hlModel.Parent then
+            local hlHum = hlModel:FindFirstChildOfClass("Humanoid")
+            if hlHum and canDamageTarget(myChar, hlModel, hlHum, gunModel) then
+                local hlPart = resolveBodyPart(hlModel)
+                if hlPart and hlPart:IsA("BasePart") and (hlPart.Position - origin).Magnitude <= maxDist and hasLineOfSight(myChar, origin, hlModel, hlPart) then
+                    return hlPart
+                end
+            end
+        end
+
         local vp = cam.ViewportSize
         local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
         local bestPart, shortest = nil, Config.AutoShootFOV
@@ -2223,6 +2242,314 @@ do
             end
             fovObj = nil
             if fovGui and fovGui.Parent then fovGui:Destroy() end
+        end
+    })
+end
+
+do
+    local PVP_GAMES = {
+        LightsOut = true,
+        SkySquidGame = true,
+        FinalDinner = true,
+        SquidGame = true,
+        Mingle = true,
+        Battleground = true
+    }
+
+    local MAX_DIST = 300
+    local AIM_STEP = "SlasherAim_" .. randomName()
+    local stepBound = false
+    local aimLockedModel = nil
+    local hardLockModel = nil
+    local hardLockHL = nil
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.IgnoreWater = true
+
+    local function isEnemy(myChar, model, currentGame)
+        if not (model and model.Parent and model:IsA("Model")) or model == myChar then return false end
+        if Workspace:GetAttribute("IsLobby") == true then return false end
+        if model:FindFirstChild("Dead")
+            or model:FindFirstChild("IFrame")
+            or model:FindFirstChild("SafeRedLightGreenLight")
+            or model:FindFirstChildOfClass("ForceField")
+            or model:GetAttribute("PeabertSpawning") then
+            return false
+        end
+
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if not (hum and hum.Parent and hum.Health > 0 and hum.MaxHealth > 0) then return false end
+
+        local guardTag = model:FindFirstChild("TypeOfGuard")
+        if guardTag and guardTag:IsA("StringValue") and guardTag.Value == "LobbyGuard" then return false end
+
+        local targetPlr = Players:GetPlayerFromCharacter(model)
+
+        local myEventTeam = myChar:GetAttribute("Halloween2026Team")
+        if myEventTeam == "Survivor" or myEventTeam == "Infected" then
+            local targetTeam = model:GetAttribute("Halloween2026Team")
+            return (myEventTeam == "Survivor" and targetTeam == "Infected")
+                or (myEventTeam == "Infected" and targetTeam == "Survivor")
+        end
+
+        if currentGame == "HideAndSeek" or Workspace:FindFirstChild("HideAndSeekMap") then
+            local myHunter = LocalPlayer:GetAttribute("IsHunter") == true or myChar:GetAttribute("IsHunter") == true
+            local targetHunter = (targetPlr and targetPlr:GetAttribute("IsHunter") == true) or model:GetAttribute("IsHunter") == true
+            if not myHunter and targetHunter then return true end
+            if myHunter and not targetHunter and targetPlr then return true end
+            return false
+        end
+
+        local myGuard = LocalPlayer:GetAttribute("IsGuard") == true
+        local isRebelFight = Workspace:GetAttribute("RebelFight") == true
+        local targetIsPlayerGuard = targetPlr ~= nil and targetPlr:GetAttribute("IsGuard") == true
+        local targetIsNpcGuard = (targetPlr == nil) and (guardTag ~= nil)
+
+        if not myGuard then
+            if targetIsPlayerGuard or (targetPlr and model:FindFirstChild("PlayerCanKill")) then return true end
+            if targetIsNpcGuard and not model:GetAttribute("RebelAlly") then return true end
+        else
+            if targetIsPlayerGuard or targetIsNpcGuard or model:GetAttribute("CantBeShotByGuards") then return false end
+            if model:GetAttribute("RebelAlly") then return true end
+            if targetPlr and (isRebelFight or model:FindFirstChild("GuardCanKill") or LocalPlayer:GetAttribute("CAN_TEAMKILL")) then
+                return true
+            end
+        end
+
+        if targetPlr then
+            if model:FindFirstChild("CanBeFriendlyFired") or LocalPlayer:GetAttribute("CAN_TEAMKILL") then return true end
+            if not isRebelFight and PVP_GAMES[currentGame] then return true end
+        elseif model:GetAttribute("IsAI") == true and not model:GetAttribute("RebelAlly") then
+            return true
+        end
+
+        return false
+    end
+
+    local function hasLineOfSight(myChar, origin, targetModel, targetPart)
+        local filter = { myChar }
+        local effects = Workspace:FindFirstChild("Effects")
+        if effects then table.insert(filter, effects) end
+        rayParams.FilterDescendantsInstances = filter
+        local hit = Workspace:Raycast(origin, targetPart.Position - origin, rayParams)
+        return hit == nil or hit.Instance:IsDescendantOf(targetModel)
+    end
+
+    local function getTargetPart(model)
+        if AutoShootController.ResolveBodyPart then
+            return AutoShootController.ResolveBodyPart(model)
+        end
+        return model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+    end
+
+    local function findClosestInFOV(myChar, cam, currentGame, requireLOS)
+        local live = Workspace:FindFirstChild("Live")
+        if not live then return nil end
+        local vp = cam.ViewportSize
+        local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        local camPos = cam.CFrame.Position
+        local bestModel = nil
+        local bestFovDist = math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420)
+
+        for _, model in ipairs(live:GetChildren()) do
+            if isEnemy(myChar, model, currentGame) then
+                local part = getTargetPart(model)
+                if part and part:IsA("BasePart") then
+                    if (part.Position - camPos).Magnitude <= MAX_DIST then
+                        local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                        if onScreen and sp.Z > 0 then
+                            local fovDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                            if fovDist <= bestFovDist and (not requireLOS or hasLineOfSight(myChar, camPos, model, part)) then
+                                bestFovDist = fovDist
+                                bestModel = model
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestModel
+    end
+
+    local function clearHardLockHighlight()
+        if hardLockHL then
+            pcall(hardLockHL.Destroy, hardLockHL)
+            hardLockHL = nil
+        end
+    end
+
+    local function applyHardLockHighlight(model)
+        if not (model and model.Parent) then
+            clearHardLockHighlight()
+            return
+        end
+        if not (hardLockHL and hardLockHL.Parent) then
+            hardLockHL = Instance.new("Highlight")
+            hardLockHL.Name = randomName()
+            hardLockHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hardLockHL.FillColor = Color3.fromRGB(45, 255, 110)
+            hardLockHL.OutlineColor = Color3.fromRGB(255, 255, 255)
+            hardLockHL.FillTransparency = 0.45
+            hardLockHL.OutlineTransparency = 0
+            hardLockHL.Parent = getHiddenParent()
+        end
+        hardLockHL.Adornee = model
+    end
+
+    local function unbindStep()
+        if stepBound then
+            pcall(RunService.UnbindFromRenderStep, RunService, AIM_STEP)
+            stepBound = false
+        end
+    end
+
+    local function clearHardLock()
+        hardLockModel = nil
+        clearHardLockHighlight()
+        if not Config.Aimbot then
+            unbindStep()
+        end
+    end
+
+    local function isHardLockStillAlive(model)
+        if not (model and model.Parent and model:IsA("Model")) then return false end
+        if Workspace:GetAttribute("IsLobby") == true then return false end
+        if model:FindFirstChild("Dead") then return false end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        return hum ~= nil and hum.Parent ~= nil and hum.Health > 0
+    end
+
+    local function onAimStep(dt)
+        local cam = Workspace.CurrentCamera
+        local myChar = LocalPlayer.Character
+        if not (Alive and cam and myChar) or myChar:FindFirstChild("Dead") then
+            if hardLockModel then clearHardLock() end
+            aimLockedModel = nil
+            return
+        end
+
+        if hardLockModel then
+            if not isHardLockStillAlive(hardLockModel) then
+                clearHardLock()
+            elseif cam.CameraType ~= Enum.CameraType.Scriptable then
+                local part = getTargetPart(hardLockModel)
+                if part and part:IsA("BasePart") then
+                    local camPos = cam.CFrame.Position
+                    if (part.Position - camPos).Magnitude > 0.05 then
+                        cam.CFrame = CFrame.lookAt(camPos, part.Position)
+                    end
+                end
+                return
+            else
+                return
+            end
+        end
+
+        if not Config.Aimbot then
+            aimLockedModel = nil
+            unbindStep()
+            return
+        end
+
+        if cam.CameraType == Enum.CameraType.Scriptable or Workspace:GetAttribute("IsLobby") == true then
+            aimLockedModel = nil
+            return
+        end
+
+        local currentGame = readCurrentGame()
+        local fovRadius = math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420)
+        local targetModel = nil
+
+        if aimLockedModel and aimLockedModel.Parent and isEnemy(myChar, aimLockedModel, currentGame) then
+            local part = getTargetPart(aimLockedModel)
+            if part and part:IsA("BasePart") then
+                local camPos = cam.CFrame.Position
+                local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                local vp = cam.ViewportSize
+                local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+                if onScreen and sp.Z > 0
+                    and (part.Position - camPos).Magnitude <= MAX_DIST
+                    and (Vector2.new(sp.X, sp.Y) - center).Magnitude <= (fovRadius * 1.15)
+                    and hasLineOfSight(myChar, camPos, aimLockedModel, part) then
+                    targetModel = aimLockedModel
+                end
+            end
+        end
+
+        if not targetModel then
+            targetModel = findClosestInFOV(myChar, cam, currentGame, true)
+        end
+        aimLockedModel = targetModel
+
+        if targetModel then
+            local part = getTargetPart(targetModel)
+            if part and part:IsA("BasePart") then
+                local camPos = cam.CFrame.Position
+                if (part.Position - camPos).Magnitude > 0.05 then
+                    local goalCF = CFrame.lookAt(camPos, part.Position)
+                    local smooth = math.clamp(tonumber(Config.AimbotSmoothness) or 0.25, 0.1, 1)
+                    if smooth >= 0.99 then
+                        cam.CFrame = goalCF
+                    else
+                        local alpha = 1 - math.pow(1 - smooth, math.clamp(dt * 60, 0.1, 3))
+                        cam.CFrame = cam.CFrame:Lerp(goalCF, alpha)
+                    end
+                end
+            end
+        end
+    end
+
+    local function syncStepBinding()
+        if Alive and (Config.Aimbot or hardLockModel ~= nil) then
+            if not stepBound then
+                pcall(RunService.UnbindFromRenderStep, RunService, AIM_STEP)
+                RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Last.Value, onAimStep)
+                stepBound = true
+            end
+        else
+            unbindStep()
+        end
+    end
+
+    function AimController.GetHardLockModel()
+        if hardLockModel and isHardLockStillAlive(hardLockModel) then
+            return hardLockModel
+        end
+        return nil
+    end
+
+    function AimController.ToggleHardLock()
+        if not Alive then return end
+        if hardLockModel then
+            clearHardLock()
+            return
+        end
+        local cam = Workspace.CurrentCamera
+        local myChar = LocalPlayer.Character
+        if not (cam and myChar) or myChar:FindFirstChild("Dead") then return end
+        local target = findClosestInFOV(myChar, cam, readCurrentGame(), false)
+        if target then
+            hardLockModel = target
+            applyHardLockHighlight(target)
+            syncStepBinding()
+        end
+    end
+
+    Lifecycle.Register("Aimbot", {
+        IsEnabled = function() return Config.Aimbot end,
+        Start = function()
+            syncStepBinding()
+        end,
+        Stop = function()
+            aimLockedModel = nil
+            syncStepBinding()
+        end,
+        Destroy = function()
+            aimLockedModel = nil
+            hardLockModel = nil
+            clearHardLockHighlight()
+            unbindStep()
         end
     })
 end
@@ -3077,6 +3404,58 @@ CatUniversal:CreateToggle(
 )
 
 local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 2)
+
+local TglAimbot = CatPlayer:CreateToggle(
+    "Aimbot",
+    "Smoothly aims at enemies inside FOV",
+    Config.Aimbot,
+    function(val)
+        Config.Aimbot = val
+        saveConfig()
+        Lifecycle.Refresh()
+    end
+)
+
+CatPlayer:CreateKeybind(
+    "Aimbot Keybind",
+    "Toggle Aimbot with a key",
+    keyFromName(Config.AimbotKey),
+    function(key, isPressed)
+        if isPressed then
+            if TglAimbot then
+                TglAimbot:SetValue(not TglAimbot:GetValue(), true)
+            end
+        else
+            Config.AimbotKey = (typeof(key) == "EnumItem" and key.Name) or "Unknown"
+            saveConfig()
+        end
+    end
+)
+
+CatPlayer:CreateSlider(
+    "Aimbot Smoothness",
+    "Adjust Aimbot smoothness",
+    0.1, 1.0, math.clamp(tonumber(Config.AimbotSmoothness) or 0.25, 0.1, 1.0), 0.05,
+    function(val)
+        Config.AimbotSmoothness = val
+        saveConfig()
+    end
+)
+
+CatPlayer:CreateKeybind(
+    "Hard Lock",
+    "Lock onto the closest enemy in FOV",
+    keyFromName(Config.HardLockKey),
+    function(key, isPressed)
+        if isPressed then
+            AimController.ToggleHardLock()
+        else
+            Config.HardLockKey = (typeof(key) == "EnumItem" and key.Name) or "Unknown"
+            saveConfig()
+        end
+    end
+)
+
 local TglAutoShoot = CatPlayer:CreateToggle(
     "Auto Shoot",
     "Automatically shoots targets inside FOV",
@@ -3085,26 +3464,6 @@ local TglAutoShoot = CatPlayer:CreateToggle(
         Config.AutoShoot = val
         saveConfig()
         Lifecycle.Refresh()
-    end
-)
-
-CatPlayer:CreateToggle(
-    "Show FOV",
-    "Show or hide the Auto Shoot FOV circle",
-    Config.AutoShootShowFOV,
-    function(val)
-        AutoShootController.SetShowFOV(val)
-        saveConfig()
-    end
-)
-
-CatPlayer:CreateSlider(
-    "FOV Size",
-    "Adjust the Auto Shoot FOV size",
-    36, 420, math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420), 4,
-    function(val)
-        AutoShootController.UpdateFOVSize(val)
-        saveConfig()
     end
 )
 
@@ -3121,6 +3480,26 @@ CatPlayer:CreateKeybind(
             Config.AutoShootKey = (typeof(key) == "EnumItem" and key.Name) or "Unknown"
             saveConfig()
         end
+    end
+)
+
+CatPlayer:CreateToggle(
+    "Show FOV",
+    "Show or hide the FOV circle",
+    Config.AutoShootShowFOV,
+    function(val)
+        AutoShootController.SetShowFOV(val)
+        saveConfig()
+    end
+)
+
+CatPlayer:CreateSlider(
+    "FOV Size",
+    "Adjust the FOV size",
+    36, 420, math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420), 4,
+    function(val)
+        AutoShootController.UpdateFOVSize(val)
+        saveConfig()
     end
 )
 
