@@ -75,6 +75,7 @@ local Config = {
     HnsShowStairs = true,
     InfStamina = false,
     AutoPentathlon = false,
+    AutoTugOfWar = false,
     AntiRopeHit = false,
     GlassBridgeEsp = false,
     AutoPoleAim = false,
@@ -256,6 +257,18 @@ table.insert(GlobalConnections, LocalPlayer.ChildRemoved:Connect(function(child)
         Lifecycle.Refresh()
     end
 end))
+
+task.spawn(function()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 15)
+    if not (Alive and pg) then return end
+    table.insert(GlobalConnections, pg.ChildAdded:Connect(function(ch)
+        if ch.Name == "TugOfWarUIV2" then Lifecycle.Refresh() end
+    end))
+    table.insert(GlobalConnections, pg.ChildRemoved:Connect(function(ch)
+        if ch.Name == "TugOfWarUIV2" then Lifecycle.Refresh() end
+    end))
+    if pg:FindFirstChild("TugOfWarUIV2") then Lifecycle.Refresh() end
+end)
 
 local jumpZoneConn = nil
 local function bindJumpZoneWatcher(char)
@@ -525,15 +538,12 @@ do
     local function ensureContainers()
         if not (holder and holder.Parent) then
             holder = Instance.new("Folder")
-            holder.Name = "SlasherHnsEspHolder"
-            local ok = pcall(function() holder.Parent = getHiddenParent() end)
-            if not ok or not holder.Parent then
-                holder.Parent = LocalPlayer:WaitForChild("PlayerGui")
-            end
+            holder.Name = randomName()
+            pcall(function() holder.Parent = getHiddenParent() end)
         end
         if not (arrowFolder and arrowFolder.Parent) then
             arrowFolder = Instance.new("Folder")
-            arrowFolder.Name = "SlasherHnsStairs"
+            arrowFolder.Name = randomName()
             arrowFolder.Parent = Workspace.CurrentCamera or Workspace
         end
     end
@@ -2425,7 +2435,6 @@ do
     local COOLDOWN = 0.65
     local lastDodge = 0
     local currentDodgeTool = nil
-    local SharedFunctions, UsedToolWrapper = nil, nil
     local conns, invConns, liveConns = {}, {}, {}
     local modelConns = setmetatable({}, { __mode = "k" })
 
@@ -2451,6 +2460,16 @@ do
         return false
     end
 
+    local function hasMobileAttackButton()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local ms = pg and pg:FindFirstChild("MobileSupport")
+        return ms and ms:FindFirstChild("AttackButton") ~= nil
+    end
+
+    local function isRequireNonGun(tool)
+        return tool and tool:GetAttribute("Require") ~= nil and not tool:GetAttribute("Gun")
+    end
+
     local function triggerDodge()
         local dodgeTool = currentDodgeTool
         if not isOwned(dodgeTool) then currentDodgeTool = nil; return end
@@ -2459,36 +2478,56 @@ do
         if not (char and hum) or hum.Health <= 0 or char:FindFirstChild("Dead") or char:FindFirstChild("DisableTools") or char:FindFirstChild("IFrame") then
             return
         end
+        local main = char:FindFirstChild("Main")
+        local infoEvent = main and main:FindFirstChild("Info")
+        if not (infoEvent and infoEvent:IsA("BindableEvent")) then return end
+
         local alreadyEquipped = (dodgeTool.Parent == char)
-        local prevTool = nil
+        local prevTool = not alreadyEquipped and char:FindFirstChildOfClass("Tool") or nil
+        local hadAttackBtn = LocalPlayer:GetAttribute("__AttackingButtonEnabled") == true
+        local safeFlag = hasMobileAttackButton()
+
+        if not hadAttackBtn then
+            local curTool = char:FindFirstChildOfClass("Tool")
+            if not safeFlag and isRequireNonGun(curTool) then
+                pcall(hum.UnequipTools, hum)
+                task.wait(0.03)
+                alreadyEquipped = false
+            end
+            LocalPlayer:SetAttribute("__AttackingButtonEnabled", true)
+        end
+
         if not alreadyEquipped then
-            prevTool = char:FindFirstChildOfClass("Tool")
-            hum:EquipTool(dodgeTool)
+            pcall(hum.EquipTool, hum, dodgeTool)
             local deadline = os.clock() + 0.2
             while dodgeTool.Parent ~= char and os.clock() < deadline do
-                if not isOwned(dodgeTool) or char:FindFirstChild("Dead") then return end
+                if not isOwned(dodgeTool) or char:FindFirstChild("Dead") then break end
                 task.wait()
             end
         end
-        if not (dodgeTool and dodgeTool.Parent == char and char.Parent and not char:FindFirstChild("Dead") and not char:FindFirstChild("DisableTools")) then
-            return
+
+        if dodgeTool and dodgeTool.Parent == char and char.Parent and not char:FindFirstChild("Dead") and not char:FindFirstChild("DisableTools") then
+            safeCall("AutoDodge.Fire", infoEvent.Fire, infoEvent, { AttemptingToAttackMobile = true })
         end
-        if not (SharedFunctions and UsedToolWrapper) then return end
-        local isRunning = hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed > 16
-        local mousePos = dodgeTool:GetAttribute("SendMouse") and SharedFunctions.GetClientMousePos() or nil
-        local extraOptions = SharedFunctions.GetMoveExtraOptions(char, dodgeTool, {
-            Clicked = true,
-            IsRunning = isRunning and true or nil,
-            MousePos = mousePos
-        })
-        safeCall("AutoDodge.Fire", UsedToolWrapper.FireServer, UsedToolWrapper, "UsingMoveCustom", dodgeTool, nil, extraOptions)
 
         if not alreadyEquipped and prevTool then
             task.delay(0.12, function()
                 local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
                 if hum and hum.Parent and char.Parent and not char:FindFirstChild("Dead") and bp and prevTool.Parent == bp then
-                    hum:EquipTool(prevTool)
+                    pcall(hum.EquipTool, hum, prevTool)
                 end
+            end)
+        elseif not hadAttackBtn and not safeFlag and dodgeTool and dodgeTool.Parent == char then
+            task.delay(0.12, function()
+                if hum and hum.Parent and dodgeTool.Parent == char then
+                    pcall(hum.UnequipTools, hum)
+                end
+            end)
+        end
+
+        if not hadAttackBtn then
+            task.delay(0.15, function()
+                LocalPlayer:SetAttribute("__AttackingButtonEnabled", false)
             end)
         end
     end
@@ -2593,19 +2632,6 @@ do
         IsEnabled = function() return Config.AutoDodge end,
         Start = function()
             disconnectList(conns)
-            if not (SharedFunctions and UsedToolWrapper) then
-                local mods = ReplicatedStorage:FindFirstChild("Modules")
-                local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-                if mods and remotes then
-                    local okS, sf = safeCall("AutoDodge.SF", require, mods:WaitForChild("SharedFunctions"))
-                    local okR, rw = safeCall("AutoDodge.RW", require, mods:WaitForChild("RemoteWrapper"))
-                    local ut = remotes:FindFirstChild("UsedTool")
-                    if okS and okR and ut then
-                        SharedFunctions = sf
-                        UsedToolWrapper = rw(ut)
-                    end
-                end
-            end
             bindInventory(LocalPlayer.Character)
             table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindInventory))
             table.insert(conns, LocalPlayer.ChildAdded:Connect(function(ch)
@@ -2622,6 +2648,11 @@ do
 end
 
 local SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/quantumdingle123/GUILib/main/SyntaxisLib.lua"))()
+if SyntaxisLib and SyntaxisLib.Utils then
+    SyntaxisLib.Utils.GetSafeParent = function()
+        return getHiddenParent()
+    end
+end
 
 Window = SyntaxisLib:CreateWindow({
     Title = "Slasher",
@@ -2753,7 +2784,19 @@ CatPent:CreateToggle(
     end
 )
 
-local CatJumpRope = MainTab:CreateCategory("Jump Rope", false, 5)
+local CatTugOfWar = MainTab:CreateCategory("Tug of War", false, 5)
+CatTugOfWar:CreateToggle(
+    "Auto Tug of War",
+    "Automatically hits Tug of War timing prompts",
+    Config.AutoTugOfWar,
+    function(val)
+        Config.AutoTugOfWar = val
+        saveConfig()
+        Lifecycle.Refresh()
+    end
+)
+
+local CatJumpRope = MainTab:CreateCategory("Jump Rope", false, 6)
 CatJumpRope:CreateToggle(
     "Anti Rope Hit",
     "Prevents getting hit by the rope",
@@ -2765,7 +2808,7 @@ CatJumpRope:CreateToggle(
     end
 )
 
-local CatGlass = MainTab:CreateCategory("Glass Bridge", false, 6)
+local CatGlass = MainTab:CreateCategory("Glass Bridge", false, 7)
 CatGlass:CreateToggle(
     "Glass Bridge ESP",
     "Highlights safe and breakable glass",
@@ -2777,7 +2820,7 @@ CatGlass:CreateToggle(
     end
 )
 
-local CatSkySquid = MainTab:CreateCategory("Sky Squid Game", false, 7)
+local CatSkySquid = MainTab:CreateCategory("Sky Squid Game", false, 8)
 CatSkySquid:CreateToggle(
     "Auto Pole Aim",
     "Aims at the nearest target when throwing",
