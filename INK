@@ -80,7 +80,9 @@ local Config = {
     GlassBridgeEsp = false,
     AutoPoleAim = false,
     UniversalQTE = false,
+    UniversalESP = false,
     AutoShoot = false,
+    AutoShootShowFOV = true,
     AutoShootFOV = 150,
     AutoShootKey = "Unknown",
     BodyPartKey = "Unknown",
@@ -1976,6 +1978,13 @@ do
         end
     end
 
+    function AutoShootController.SetShowFOV(vis)
+        Config.AutoShootShowFOV = vis == true
+        if fovCircle and fovCircle.Parent then
+            fovCircle.Visible = Config.AutoShoot and Config.AutoShootShowFOV
+        end
+    end
+
     local function registerHumanoid(inst)
         if inst:IsA("Humanoid") then
             local m = inst.Parent
@@ -2119,14 +2128,14 @@ do
             table.insert(conns, Workspace.DescendantAdded:Connect(registerHumanoid))
             table.insert(conns, Workspace.DescendantRemoving:Connect(unregisterInstance))
 
-            fovCircle.Visible = true
+            fovCircle.Visible = Config.AutoShoot and Config.AutoShootShowFOV
             table.insert(conns, RunService.RenderStepped:Connect(function()
                 local cam = Workspace.CurrentCamera
                 if cam and fovCircle and fovCircle.Parent then
                     local vp = cam.ViewportSize
                     fovCircle.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
                     fovCircle.Size = UDim2.fromOffset(Config.AutoShootFOV * 2, Config.AutoShootFOV * 2)
-                    fovCircle.Visible = Config.AutoShoot
+                    fovCircle.Visible = Config.AutoShoot and Config.AutoShootShowFOV
                     fovStroke.Color = getThemeAccent()
                 end
             end))
@@ -2612,6 +2621,243 @@ do
     })
 end
 
+do
+    local ROLE_STYLES = {
+        Hunter   = { Label = "HUNTER",    Color = Color3.fromRGB(255, 45, 65)  },
+        Guard    = { Label = "GUARD",     Color = Color3.fromRGB(255, 65, 165) },
+        NPCGuard = { Label = "NPC GUARD", Color = Color3.fromRGB(255, 135, 35) },
+        Rebel    = { Label = "REBEL",     Color = Color3.fromRGB(45, 210, 255) },
+        Infected = { Label = "INFECTED",  Color = Color3.fromRGB(140, 255, 60) },
+        Enemy    = { Label = "ENEMY",     Color = Color3.fromRGB(255, 225, 45) }
+    }
+
+    local PVP_GAMES = {
+        LightsOut = true,
+        SkySquidGame = true,
+        FinalDinner = true,
+        SquidGame = true,
+        Mingle = true,
+        Battleground = true
+    }
+
+    local MAX_HIGHLIGHTS = 28
+    local holder = nil
+    local espEntries = {}
+    local loopToken = 0
+
+    local function ensureHolder()
+        if not (holder and holder.Parent) then
+            holder = Instance.new("Folder")
+            holder.Name = randomName()
+            holder.Parent = getHiddenParent()
+        end
+    end
+
+    local function isAliveCombatModel(model)
+        if not (model and model.Parent and model:IsA("Model")) then return false end
+        if model:FindFirstChild("Dead")
+            or model:FindFirstChild("SafeRedLightGreenLight")
+            or model:FindFirstChildOfClass("ForceField")
+            or model:GetAttribute("PeabertSpawning") then
+            return false
+        end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        return hum ~= nil and hum.Parent ~= nil and hum.Health > 0 and hum.MaxHealth > 0
+    end
+
+    local function classifyTarget(myChar, model, currentGame)
+        if model == myChar or Workspace:GetAttribute("IsLobby") == true then return nil end
+        if not isAliveCombatModel(model) then return nil end
+
+        local guardTag = model:FindFirstChild("TypeOfGuard")
+        if guardTag and guardTag:IsA("StringValue") and guardTag.Value == "LobbyGuard" then
+            return nil
+        end
+
+        local targetPlr = Players:GetPlayerFromCharacter(model)
+
+        local myEventTeam = myChar and myChar:GetAttribute("Halloween2026Team")
+        if myEventTeam == "Survivor" or myEventTeam == "Infected" then
+            local targetTeam = model:GetAttribute("Halloween2026Team")
+            if myEventTeam == "Survivor" and targetTeam == "Infected" then return "Infected"
+            elseif myEventTeam == "Infected" and targetTeam == "Survivor" then return "Enemy" end
+            return nil
+        end
+
+        if currentGame == "HideAndSeek" or Workspace:FindFirstChild("HideAndSeekMap") then
+            local myHunter = LocalPlayer:GetAttribute("IsHunter") == true or (myChar and myChar:GetAttribute("IsHunter") == true)
+            local targetHunter = (targetPlr and targetPlr:GetAttribute("IsHunter") == true) or model:GetAttribute("IsHunter") == true
+            if not myHunter and targetHunter then return "Hunter"
+            elseif myHunter and not targetHunter and targetPlr then return "Enemy" end
+            return nil
+        end
+
+        local myGuard = LocalPlayer:GetAttribute("IsGuard") == true
+        local isRebelFight = Workspace:GetAttribute("RebelFight") == true
+        local targetIsPlayerGuard = targetPlr ~= nil and targetPlr:GetAttribute("IsGuard") == true
+        local targetIsNpcGuard = (targetPlr == nil) and (guardTag ~= nil)
+
+        if not myGuard then
+            if targetIsPlayerGuard or (targetPlr and model:FindFirstChild("PlayerCanKill")) then return "Guard" end
+            if targetIsNpcGuard and not model:GetAttribute("RebelAlly") then return "NPCGuard" end
+        else
+            if targetIsPlayerGuard or targetIsNpcGuard or model:GetAttribute("CantBeShotByGuards") then return nil end
+            if model:GetAttribute("RebelAlly") then return "Rebel" end
+            if targetPlr and (isRebelFight or model:FindFirstChild("GuardCanKill") or LocalPlayer:GetAttribute("CAN_TEAMKILL")) then
+                return "Rebel"
+            end
+        end
+
+        if targetPlr then
+            if model:FindFirstChild("CanBeFriendlyFired") or LocalPlayer:GetAttribute("CAN_TEAMKILL") then return "Enemy" end
+            if not isRebelFight and PVP_GAMES[currentGame] then return "Enemy" end
+        else
+            if model:GetAttribute("IsAI") == true and not model:GetAttribute("RebelAlly") then return "Enemy" end
+        end
+
+        return nil
+    end
+
+    local function removeEntry(model)
+        local entry = espEntries[model]
+        if not entry then return end
+        if entry.Highlight then pcall(entry.Highlight.Destroy, entry.Highlight) end
+        if entry.Billboard then pcall(entry.Billboard.Destroy, entry.Billboard) end
+        espEntries[model] = nil
+    end
+
+    local function clearAll()
+        for model in pairs(espEntries) do removeEntry(model) end
+    end
+
+    local function applyEntry(model, role, dist, allowHighlight)
+        local style = ROLE_STYLES[role]
+        if not style then return end
+        ensureHolder()
+
+        local entry = espEntries[model]
+        if not entry then
+            entry = {}
+            espEntries[model] = entry
+        end
+        entry.Role = role
+
+        if allowHighlight then
+            local hl = entry.Highlight
+            if not (hl and hl.Parent) then
+                hl = Instance.new("Highlight")
+                hl.Name = randomName()
+                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.Parent = holder
+                entry.Highlight = hl
+            end
+            hl.Adornee = model
+            hl.FillColor = style.Color
+            hl.OutlineColor = style.Color
+            hl.FillTransparency = 0.55
+            hl.OutlineTransparency = 0
+        elseif entry.Highlight then
+            pcall(entry.Highlight.Destroy, entry.Highlight)
+            entry.Highlight = nil
+        end
+
+        local adornee = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+        if adornee and adornee:IsA("BasePart") then
+            local bb = entry.Billboard
+            if not (bb and bb.Parent) then
+                bb = Instance.new("BillboardGui")
+                bb.Name = randomName()
+                bb.AlwaysOnTop = true
+                bb.Size = UDim2.fromOffset(120, 20)
+                bb.StudsOffsetWorldSpace = Vector3.new(0, 2.4, 0)
+                bb.MaxDistance = 0
+                bb.ResetOnSpawn = false
+                bb.Parent = holder
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Name = randomName()
+                lbl.BackgroundTransparency = 1
+                lbl.Size = UDim2.fromScale(1, 1)
+                lbl.Font = Enum.Font.GothamBold
+                lbl.TextSize = 11
+                lbl.TextStrokeTransparency = 0.25
+                lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+                lbl.Parent = bb
+
+                entry.Billboard = bb
+                entry.Label = lbl
+            end
+            bb.Adornee = adornee
+            entry.Label.TextColor3 = style.Color
+            entry.Label.Text = dist and string.format("%s (%dm)", style.Label, math.floor(dist + 0.5)) or style.Label
+        end
+    end
+
+    local function stepESP()
+        local live = Workspace:FindFirstChild("Live")
+        local myChar = LocalPlayer.Character
+        if not (live and myChar) then
+            clearAll()
+            return
+        end
+
+        local myRoot = myChar:FindFirstChild("HumanoidRootPart")
+        local myPos = myRoot and myRoot.Position
+        local currentGame = readCurrentGame()
+
+        local candidates = {}
+        local activeSet = {}
+
+        for _, model in ipairs(live:GetChildren()) do
+            if model:IsA("Model") then
+                local role = classifyTarget(myChar, model, currentGame)
+                if role then
+                    local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+                    local dist = (myPos and root) and (root.Position - myPos).Magnitude or math.huge
+                    activeSet[model] = true
+                    table.insert(candidates, { Model = model, Role = role, Dist = dist })
+                end
+            end
+        end
+
+        table.sort(candidates, function(a, b) return a.Dist < b.Dist end)
+
+        for i, item in ipairs(candidates) do
+            applyEntry(item.Model, item.Role, item.Dist < 1e6 and item.Dist or nil, i <= MAX_HIGHLIGHTS)
+        end
+
+        for model in pairs(espEntries) do
+            if not activeSet[model] or not model.Parent then
+                removeEntry(model)
+            end
+        end
+    end
+
+    Lifecycle.Register("UniversalESP", {
+        IsEnabled = function() return Config.UniversalESP end,
+        Start = function()
+            ensureHolder()
+            loopToken += 1
+            local myToken = loopToken
+            task.spawn(function()
+                while Alive and Config.UniversalESP and loopToken == myToken do
+                    safeCall("UniversalESP", stepESP)
+                    task.wait(0.25)
+                end
+            end)
+        end,
+        Stop = function()
+            loopToken += 1
+            clearAll()
+        end,
+        Destroy = function()
+            loopToken += 1
+            clearAll()
+            if holder and holder.Parent then pcall(holder.Destroy, holder) end
+        end
+    })
+end
+
 local SyntaxisLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/quantumdingle123/GUILib/main/SyntaxisLib.lua"))()
 if SyntaxisLib and SyntaxisLib.Utils then
     SyntaxisLib.Utils.GetSafeParent = function()
@@ -2799,8 +3045,18 @@ CatSkySquid:CreateToggle(
 
 local UtilitiesTab = Window:CreateTab("Utilities", "Extra")
 
-local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 1)
-CatPlayer:CreateToggle(
+local CatUniversal = UtilitiesTab:CreateCategory("Universal", true, 1)
+CatUniversal:CreateToggle(
+    "Universal ESP",
+    "Highlights enemies and roles across minigames",
+    Config.UniversalESP,
+    function(val)
+        Config.UniversalESP = val
+        saveConfig()
+        Lifecycle.Refresh()
+    end
+)
+CatUniversal:CreateToggle(
     "Universal QTE",
     "Automatically completes QTE prompts",
     Config.UniversalQTE,
@@ -2811,6 +3067,7 @@ CatPlayer:CreateToggle(
     end
 )
 
+local CatPlayer = UtilitiesTab:CreateCategory("Player", true, 2)
 local TglAutoShoot = CatPlayer:CreateToggle(
     "Auto Shoot",
     "Automatically shoots targets inside FOV",
@@ -2819,6 +3076,16 @@ local TglAutoShoot = CatPlayer:CreateToggle(
         Config.AutoShoot = val
         saveConfig()
         Lifecycle.Refresh()
+    end
+)
+
+CatPlayer:CreateToggle(
+    "Show FOV",
+    "Show or hide the Auto Shoot FOV circle",
+    Config.AutoShootShowFOV,
+    function(val)
+        AutoShootController.SetShowFOV(val)
+        saveConfig()
     end
 )
 
@@ -2862,7 +3129,7 @@ CatPlayer:CreateKeybind(
     end
 )
 
-local CatCombat = UtilitiesTab:CreateCategory("Combat & Survival", true, 2)
+local CatCombat = UtilitiesTab:CreateCategory("Combat & Survival", true, 3)
 CatCombat:CreateToggle(
     "Auto Bandage",
     "Automatically heals when low on health",
