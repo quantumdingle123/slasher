@@ -2297,6 +2297,9 @@ do
     local AIM_STEP = "SlasherAim_" .. randomName()
     local stepBound = false
     local aimLockedModel = nil
+    local lastAimLook = nil
+    local fightAccum = 0
+    local breakCooldownUntil = 0
     local hardLockModel = nil
     local hardLockHL = nil
 
@@ -2485,37 +2488,64 @@ do
 
         if not Config.Aimbot then
             aimLockedModel = nil
+            lastAimLook = nil
+            fightAccum = 0
             unbindStep()
             return
         end
 
         if cam.CameraType == Enum.CameraType.Scriptable or Workspace:GetAttribute("IsLobby") == true then
             aimLockedModel = nil
+            lastAimLook = nil
+            fightAccum = 0
             return
         end
 
         local currentGame = readCurrentGame()
-        local fovRadius = math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420)
+        local now = os.clock()
         local targetModel = nil
 
         if aimLockedModel and aimLockedModel.Parent and isEnemy(myChar, aimLockedModel, currentGame) then
             local part = getTargetPart(aimLockedModel)
             if part and part:IsA("BasePart") then
                 local camPos = cam.CFrame.Position
-                local sp, onScreen = cam:WorldToViewportPoint(part.Position)
-                local vp = cam.ViewportSize
-                local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-                if onScreen and sp.Z > 0
-                    and (part.Position - camPos).Magnitude <= MAX_DIST
-                    and (Vector2.new(sp.X, sp.Y) - center).Magnitude <= (fovRadius * 1.15)
-                    and hasLineOfSight(myChar, camPos, aimLockedModel, part) then
-                    targetModel = aimLockedModel
+                local toTarget = part.Position - camPos
+                local dist = toTarget.Magnitude
+                if dist <= MAX_DIST and dist > 0.05 and hasLineOfSight(myChar, camPos, aimLockedModel, part) then
+                    local brokeByFight = false
+                    if lastAimLook then
+                        local curLook = cam.CFrame.LookVector
+                        local targetDir = toTarget / dist
+                        local manualTurn = math.acos(math.clamp(lastAimLook:Dot(curLook), -1, 1))
+                        local pullingAway = curLook:Dot(targetDir) < (lastAimLook:Dot(targetDir) - 0.002)
+                        if pullingAway and manualTurn > 0.025 then
+                            fightAccum += manualTurn
+                            if manualTurn >= 0.16 or fightAccum >= 0.24 then
+                                brokeByFight = true
+                            end
+                        else
+                            fightAccum = math.max(0, fightAccum - dt * 1.4)
+                        end
+                    end
+
+                    if brokeByFight then
+                        aimLockedModel = nil
+                        lastAimLook = nil
+                        fightAccum = 0
+                        breakCooldownUntil = now + 0.25
+                    else
+                        targetModel = aimLockedModel
+                    end
                 end
             end
         end
 
         if not targetModel then
-            targetModel = findClosestInFOV(myChar, cam, currentGame, true)
+            lastAimLook = nil
+            fightAccum = 0
+            if now >= breakCooldownUntil then
+                targetModel = findClosestInFOV(myChar, cam, currentGame, true)
+            end
         end
         aimLockedModel = targetModel
 
@@ -2526,14 +2556,21 @@ do
                 if (part.Position - camPos).Magnitude > 0.05 then
                     local goalCF = CFrame.lookAt(camPos, part.Position)
                     local smooth = math.clamp(tonumber(Config.AimbotSmoothness) or 0.25, 0.1, 1)
+                    local speed = part.AssemblyLinearVelocity.Magnitude
+                    if speed > 22 then
+                        smooth = math.min(1, math.max(smooth * 1.65, 0.45))
+                    end
                     if smooth >= 0.99 then
                         cam.CFrame = goalCF
                     else
                         local alpha = 1 - math.pow(1 - smooth, math.clamp(dt * 60, 0.1, 3))
                         cam.CFrame = cam.CFrame:Lerp(goalCF, alpha)
                     end
+                    lastAimLook = cam.CFrame.LookVector
                 end
             end
+        else
+            lastAimLook = nil
         end
     end
 
