@@ -117,7 +117,7 @@ local Config = {
     UniversalQTE = false,
     UniversalESP = false,
     AutoShoot = false,
-    AutoShootShowFOV = true,
+    AutoShootShowFOV = false,
     AutoShootFOV = 150,
     AutoShootKey = "Unknown",
     BodyPartKey = "Unknown",
@@ -1927,7 +1927,7 @@ do
         if SyntaxisLib and type(SyntaxisLib.CreateFOV) == "function" then
             local ok, obj = safeCall("AutoShoot.CreateFOV", SyntaxisLib.CreateFOV, SyntaxisLib, {
                 Window = Window,
-                Enabled = Config.AutoShoot and Config.AutoShootShowFOV,
+                Enabled = Config.AutoShootShowFOV == true,
                 Radius = math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420),
                 SyncTheme = true,
                 Parent = getHiddenParent()
@@ -2012,8 +2012,14 @@ do
 
     function AutoShootController.SetShowFOV(vis)
         Config.AutoShootShowFOV = vis == true
-        if fovObj and type(fovObj.SetEnabled) == "function" then
-            pcall(fovObj.SetEnabled, fovObj, Config.AutoShoot and Config.AutoShootShowFOV)
+        if Config.AutoShootShowFOV then
+            local fov = ensureFOV()
+            if fov then
+                pcall(fov.SetRadius, fov, math.clamp(tonumber(Config.AutoShootFOV) or 150, 36, 420))
+                pcall(fov.SetEnabled, fov, true)
+            end
+        elseif fovObj and type(fovObj.SetEnabled) == "function" then
+            pcall(fovObj.SetEnabled, fovObj, false)
         end
     end
 
@@ -2207,9 +2213,6 @@ do
             loopToken += 1
             disconnectList(conns)
             table.clear(trackedModels)
-            if fovObj and type(fovObj.SetEnabled) == "function" then
-                pcall(fovObj.SetEnabled, fovObj, false)
-            end
         end,
         Destroy = function()
             loopToken += 1
@@ -2653,50 +2656,86 @@ end
 
 do
     local GUARD_ICON = "rbxassetid://83349780085312"
-    local CONTESTANT_ICON = "rbxassetid://132745507722031"
+    local PVP_GAMES = {
+        LightsOut = true,
+        SkySquidGame = true,
+        FinalDinner = true,
+        SquidGame = true,
+        Mingle = true,
+        Battleground = true
+    }
+
     local espObj = nil
     local addedNpcs = {}
-    local npcConns = {}
+    local threatMap = {}
+    local loopToken = 0
 
-    local function isGuardTarget(model, plr)
-        if plr and plr:GetAttribute("IsGuard") == true then return true end
-        if model then
-            if model:FindFirstChild("TypeOfGuard") ~= nil or model:GetAttribute("IsGuard") == true then
-                return true
-            end
-        end
-        return false
-    end
-
-    local function isCombatNpc(model)
-        if not (model and model:IsA("Model") and model.Parent) then return false end
-        if Players:GetPlayerFromCharacter(model) ~= nil then return false end
-        local guardTag = model:FindFirstChild("TypeOfGuard")
-        if guardTag and guardTag:IsA("StringValue") and guardTag.Value == "LobbyGuard" then
+    local function isAliveCombatModel(model)
+        if not (model and model.Parent and model:IsA("Model")) then return false end
+        if model:FindFirstChild("Dead")
+            or model:FindFirstChild("SafeRedLightGreenLight")
+            or model:FindFirstChildOfClass("ForceField")
+            or model:GetAttribute("PeabertSpawning") then
             return false
         end
         local hum = model:FindFirstChildOfClass("Humanoid")
-        if not (hum and hum.Health > 0) or model:FindFirstChild("Dead") then return false end
-        return guardTag ~= nil or model:GetAttribute("RebelAlly") == true or model:GetAttribute("IsAI") == true
+        return hum ~= nil and hum.Parent ~= nil and hum.Health > 0 and hum.MaxHealth > 0
     end
 
-    local function trackNpc(model)
-        if not (espObj and isCombatNpc(model)) or addedNpcs[model] then return end
-        local icon = isGuardTarget(model, nil) and GUARD_ICON or CONTESTANT_ICON
-        addedNpcs[model] = true
-        pcall(espObj.AddTarget, espObj, model, { Icon = icon })
-    end
+    local function classifyTarget(myChar, model, currentGame)
+        if model == myChar or Workspace:GetAttribute("IsLobby") == true then return nil end
+        if not isAliveCombatModel(model) then return nil end
 
-    local function untrackNpc(model)
-        if not addedNpcs[model] then return end
-        addedNpcs[model] = nil
-        if espObj then
-            pcall(espObj.RemoveTarget, espObj, model)
+        local guardTag = model:FindFirstChild("TypeOfGuard")
+        if guardTag and guardTag:IsA("StringValue") and guardTag.Value == "LobbyGuard" then
+            return nil
         end
+
+        local targetPlr = Players:GetPlayerFromCharacter(model)
+
+        local myEventTeam = myChar and myChar:GetAttribute("Halloween2026Team")
+        if myEventTeam == "Survivor" or myEventTeam == "Infected" then
+            local targetTeam = model:GetAttribute("Halloween2026Team")
+            if myEventTeam == "Survivor" and targetTeam == "Infected" then return "Infected"
+            elseif myEventTeam == "Infected" and targetTeam == "Survivor" then return "Enemy" end
+            return nil
+        end
+
+        if currentGame == "HideAndSeek" or Workspace:FindFirstChild("HideAndSeekMap") then
+            local myHunter = LocalPlayer:GetAttribute("IsHunter") == true or (myChar and myChar:GetAttribute("IsHunter") == true)
+            local targetHunter = (targetPlr and targetPlr:GetAttribute("IsHunter") == true) or model:GetAttribute("IsHunter") == true
+            if not myHunter and targetHunter then return "Hunter"
+            elseif myHunter and not targetHunter and targetPlr then return "Hider" end
+            return nil
+        end
+
+        local myGuard = LocalPlayer:GetAttribute("IsGuard") == true
+        local isRebelFight = Workspace:GetAttribute("RebelFight") == true
+        local targetIsPlayerGuard = targetPlr ~= nil and targetPlr:GetAttribute("IsGuard") == true
+        local targetIsNpcGuard = (targetPlr == nil) and (guardTag ~= nil)
+
+        if not myGuard then
+            if targetIsPlayerGuard or (targetPlr and model:FindFirstChild("PlayerCanKill")) then return "Guard" end
+            if targetIsNpcGuard and not model:GetAttribute("RebelAlly") then return "NPCGuard" end
+        else
+            if targetIsPlayerGuard or targetIsNpcGuard or model:GetAttribute("CantBeShotByGuards") then return nil end
+            if model:GetAttribute("RebelAlly") then return "Rebel" end
+            if targetPlr and (isRebelFight or model:FindFirstChild("GuardCanKill") or LocalPlayer:GetAttribute("CAN_TEAMKILL")) then
+                return "Rebel"
+            end
+        end
+
+        if targetPlr then
+            if model:FindFirstChild("CanBeFriendlyFired") or LocalPlayer:GetAttribute("CAN_TEAMKILL") then return "Enemy" end
+            if not isRebelFight and PVP_GAMES[currentGame] then return "Enemy" end
+        else
+            if model:GetAttribute("IsAI") == true and not model:GetAttribute("RebelAlly") then return "Enemy" end
+        end
+
+        return nil
     end
 
-    local function clearNpcTracking()
-        disconnectList(npcConns)
+    local function clearNpcTargets()
         for model in pairs(addedNpcs) do
             if espObj then pcall(espObj.RemoveTarget, espObj, model) end
             addedNpcs[model] = nil
@@ -2715,20 +2754,83 @@ do
                 IncludeNPCs = false,
                 SyncTheme = true,
                 Parent = getHiddenParent(),
-                GetIcon = function(info)
-                    local model = info and info.Model
-                    local plr = info and info.Player
-                    if isGuardTarget(model, plr) then
-                        return GUARD_ICON
-                    end
-                    return CONTESTANT_ICON
+                Icon = GUARD_ICON,
+                GetIcon = function()
+                    return GUARD_ICON
                 end
             })
             if ok and obj then
+                local origUpdateAll = obj._updateAll
+                if type(origUpdateAll) == "function" then
+                    obj._updateAll = function(self)
+                        origUpdateAll(self)
+                        if not (self._options and self._options.Enabled) then return end
+                        for model, entry in pairs(self._entries) do
+                            local role = threatMap[model]
+                            if not role then
+                                entry.Root.Visible = false
+                            elseif entry.Root.Visible then
+                                local isGuard = (role == "Guard" or role == "NPCGuard")
+                                if entry.IconHolder then
+                                    entry.IconHolder.Visible = isGuard
+                                end
+                                if isGuard and entry.IconImg then
+                                    entry.IconImg.Image = GUARD_ICON
+                                end
+                                if entry.NameLbl then
+                                    if role == "Hunter" or role == "Hider" then
+                                        entry.NameLbl.Text = role
+                                    elseif role == "NPCGuard" then
+                                        entry.NameLbl.Text = "Guard"
+                                    else
+                                        entry.NameLbl.Text = entry.DisplayName or model.Name
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
                 espObj = obj
             end
         end
         return espObj
+    end
+
+    local function refreshThreats()
+        local live = Workspace:FindFirstChild("Live")
+        local myChar = LocalPlayer.Character
+        table.clear(threatMap)
+        if not (live and myChar and espObj) then
+            clearNpcTargets()
+            return
+        end
+
+        local currentGame = readCurrentGame()
+        local activeNpcs = {}
+
+        for _, model in ipairs(live:GetChildren()) do
+            if model:IsA("Model") then
+                local role = classifyTarget(myChar, model, currentGame)
+                if role then
+                    threatMap[model] = role
+                    if Players:GetPlayerFromCharacter(model) == nil then
+                        activeNpcs[model] = true
+                        if not addedNpcs[model] then
+                            addedNpcs[model] = true
+                            local lbl = (role == "NPCGuard") and "Guard" or model.Name
+                            pcall(espObj.AddTarget, espObj, model, { Icon = GUARD_ICON, DisplayName = lbl })
+                        end
+                    end
+                end
+            end
+        end
+
+        for model in pairs(addedNpcs) do
+            if not activeNpcs[model] or not model.Parent then
+                pcall(espObj.RemoveTarget, espObj, model)
+                addedNpcs[model] = nil
+            end
+        end
     end
 
     Lifecycle.Register("UniversalESP", {
@@ -2737,24 +2839,27 @@ do
             local esp = ensureESP()
             if not esp then return end
             pcall(esp.SetEnabled, esp, true)
-            clearNpcTracking()
-            local live = Workspace:FindFirstChild("Live")
-            if live then
-                for _, m in ipairs(live:GetChildren()) do trackNpc(m) end
-                table.insert(npcConns, live.ChildAdded:Connect(function(m)
-                    task.defer(trackNpc, m)
-                end))
-                table.insert(npcConns, live.ChildRemoved:Connect(untrackNpc))
-            end
+            loopToken += 1
+            local myToken = loopToken
+            task.spawn(function()
+                while Alive and Config.UniversalESP and loopToken == myToken do
+                    safeCall("UniversalESP", refreshThreats)
+                    task.wait(0.25)
+                end
+            end)
         end,
         Stop = function()
-            clearNpcTracking()
+            loopToken += 1
+            table.clear(threatMap)
+            clearNpcTargets()
             if espObj and type(espObj.SetEnabled) == "function" then
                 pcall(espObj.SetEnabled, espObj, false)
             end
         end,
         Destroy = function()
-            clearNpcTracking()
+            loopToken += 1
+            table.clear(threatMap)
+            clearNpcTargets()
             if espObj and type(espObj.Destroy) == "function" then
                 pcall(espObj.Destroy, espObj)
             end
@@ -3115,4 +3220,7 @@ if type(Config.Transparency) == "number" and Config.Transparency > 0 then
     pcall(Window.SetTransparency, Window, Config.Transparency)
 end
 Lifecycle.Refresh()
+if Config.AutoShootShowFOV then
+    AutoShootController.SetShowFOV(true)
+end
 AutoShootController.SyncThemeColor(Window:GetActiveTheme())
