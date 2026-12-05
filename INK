@@ -9,6 +9,40 @@ local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
+do
+    local WORKER_URL = "https://slasher-whitelist.slasher-whitelist.workers.dev/verify"
+    local reqFn = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+        or (type(http) == "table" and type(http.request) == "function" and http.request)
+        or nil
+
+    if not reqFn then
+        warn("[Slasher] Access denied: HTTP request function unavailable.")
+        return
+    end
+
+    local uid = tostring(LocalPlayer.UserId)
+    local nonce = HttpService:GenerateGUID(false):gsub("-", "")
+    local okReq, res = pcall(reqFn, {
+        Url = WORKER_URL,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode({ userId = uid, nonce = nonce })
+    })
+
+    if not okReq or type(res) ~= "table" or res.StatusCode ~= 200 or type(res.Body) ~= "string" then
+        warn("[Slasher] Access denied: Could not reach whitelist server.")
+        return
+    end
+
+    local okDec, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
+    if not okDec or type(data) ~= "table" or data.ok ~= true or tostring(data.userId) ~= uid or data.nonce ~= nonce then
+        warn("[Slasher] Access denied: UserId " .. uid .. " is not whitelisted.")
+        return
+    end
+end
+
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if type(env.SlasherINKCleanup) == "function" then
     pcall(env.SlasherINKCleanup)
