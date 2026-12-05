@@ -575,10 +575,12 @@ do
         StairDown = Color3.fromRGB(255, 165, 60)
     }
 
-    local holder, arrowFolder = nil, nil
+    local holder, upFolder, downFolder, upHL, downHL = nil, nil, nil, nil, nil
     local billboards = {}
     local stairs = {}
     local cachedStairMap = nil
+    local lastWallCount = 0
+    local lastRescanTime = 0
     local loopToken = 0
 
     local function ensureContainers()
@@ -587,10 +589,38 @@ do
             holder.Name = randomName()
             pcall(function() holder.Parent = getHiddenParent() end)
         end
-        if not (arrowFolder and arrowFolder.Parent) then
-            arrowFolder = Instance.new("Folder")
-            arrowFolder.Name = randomName()
-            arrowFolder.Parent = Workspace.CurrentCamera or Workspace
+        local camParent = Workspace.CurrentCamera or Workspace
+        if not (upFolder and upFolder.Parent) then
+            upFolder = Instance.new("Model")
+            upFolder.Name = randomName()
+            upFolder.Parent = camParent
+        end
+        if not (downFolder and downFolder.Parent) then
+            downFolder = Instance.new("Model")
+            downFolder.Name = randomName()
+            downFolder.Parent = camParent
+        end
+        if not (upHL and upHL.Parent) then
+            upHL = Instance.new("Highlight")
+            upHL.Name = randomName()
+            upHL.Adornee = upFolder
+            upHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            upHL.FillColor = COLORS.StairUp
+            upHL.OutlineColor = Color3.new(1, 1, 1)
+            upHL.FillTransparency = 0.25
+            upHL.OutlineTransparency = 0
+            upHL.Parent = holder
+        end
+        if not (downHL and downHL.Parent) then
+            downHL = Instance.new("Highlight")
+            downHL.Name = randomName()
+            downHL.Adornee = downFolder
+            downHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            downHL.FillColor = COLORS.StairDown
+            downHL.OutlineColor = Color3.new(1, 1, 1)
+            downHL.FillTransparency = 0.25
+            downHL.OutlineTransparency = 0
+            downHL.Parent = holder
         end
     end
 
@@ -649,11 +679,11 @@ do
 
     local function clearStairs()
         for _, entry in ipairs(stairs) do
-            if entry.Highlight then entry.Highlight:Destroy() end
             if entry.Arrow then entry.Arrow:Destroy() end
         end
         table.clear(stairs)
         cachedStairMap = nil
+        lastWallCount = 0
     end
 
     local function setIconEsp(target, adornee, iconId, subText, iconTint, textColor, iconSize)
@@ -732,13 +762,13 @@ do
         return (ok and cf and cf.Position or Vector3.zero), Vector3.new(0, 0.5, 0.866).Unit, 24
     end
 
-    local function createPathArrowModel(centerPos, dir, stairLen)
-        local totalLen = math.clamp((stairLen or 24) * 0.58, 10, 16)
-        local headLen = 3.4
+    local function createPathArrowModel(centerPos, dir, stairLen, parentContainer)
+        local totalLen = math.clamp((stairLen or 24) * 0.52, 9, 14)
+        local headLen = 3.2
         local shaftLen = totalLen - headLen
         local thickness, shaftWidth, wingWidth = 0.45, 0.8, 1.9
         local model = Instance.new("Model")
-        model.Name = "StairsArrow"
+        model.Name = randomName()
         local baseCF = CFrame.lookAt(centerPos, centerPos + dir, Vector3.new(0, 1, 0))
         local function makePart(cls, size, localCF)
             local p = Instance.new(cls)
@@ -756,38 +786,53 @@ do
         local headZ = -(shaftLen * 0.5)
         makePart("WedgePart", Vector3.new(thickness, wingWidth, headLen), CFrame.new(-wingWidth * 0.5, 0, headZ) * CFrame.Angles(0, 0, math.rad(90)))
         makePart("WedgePart", Vector3.new(thickness, wingWidth, headLen), CFrame.new(wingWidth * 0.5, 0, headZ) * CFrame.Angles(0, 0, math.rad(-90)))
-        model.Parent = arrowFolder
+        model.Parent = parentContainer
         return model
     end
 
-    local function scanMapStairs(map)
-        clearStairs()
-        cachedStairMap = map
-        ensureContainers()
+    local function collectStairWalls(map)
         local walls = {}
         for _, floorName in ipairs({ "F1", "F2", "F3" }) do
             local fm = map:FindFirstChild(floorName)
             if fm then
                 for _, inst in ipairs(fm:GetDescendants()) do
-                    if inst:IsA("Model") and inst.Name:sub(1, 14) == "RightStairWall" then
+                    if inst:IsA("Model") and (inst.Name:sub(1, 14) == "RightStairWall" or inst.Name:sub(1, 13) == "LeftStairWall") then
                         local pos, upDir, len = getWallSlopeInfo(inst)
                         table.insert(walls, { Model = inst, Pos = pos, UpDir = upDir, Len = len, Paired = false })
                     end
                 end
             end
         end
+        return walls
+    end
+
+    local function scanMapStairs(map, walls)
+        clearStairs()
+        cachedStairMap = map
+        ensureContainers()
+        walls = walls or collectStairWalls(map)
+        lastWallCount = #walls
         local count = 0
         for i = 1, #walls do
             if count >= 28 then break end
             local w1 = walls[i]
             if not w1.Paired then
                 w1.Paired = true
-                local partner, bestDist = nil, 18
+                local horizFwd = Vector3.new(w1.UpDir.X, 0, w1.UpDir.Z)
+                if horizFwd.Magnitude > 0.01 then horizFwd = horizFwd.Unit else horizFwd = Vector3.new(0, 0, 1) end
+                local horizSide = Vector3.new(-horizFwd.Z, 0, horizFwd.X)
+
+                local partner, bestLat = nil, 16
                 for j = i + 1, #walls do
                     local w2 = walls[j]
-                    if not w2.Paired and w1.UpDir:Dot(w2.UpDir) > 0.9 then
-                        local d = (w1.Pos - w2.Pos).Magnitude
-                        if d < bestDist then bestDist, partner = d, w2 end
+                    if not w2.Paired and w1.UpDir:Dot(w2.UpDir) > 0.92 and math.abs(w1.Pos.Y - w2.Pos.Y) < 4 then
+                        local delta = w2.Pos - w1.Pos
+                        local along = math.abs(delta:Dot(horizFwd))
+                        local lateral = math.abs(delta:Dot(horizSide))
+                        if along < 5 and lateral > 3.5 and lateral < bestLat then
+                            bestLat = lateral
+                            partner = w2
+                        end
                     end
                 end
                 local center, upDir, len = w1.Pos, w1.UpDir, w1.Len
@@ -799,17 +844,8 @@ do
                 end
                 center = center + Vector3.new(0, 1.5, 0)
                 count += 1
-                local arrow = createPathArrowModel(center, upDir, len)
-                local hl = Instance.new("Highlight")
-                hl.Name = "StairsHL"
-                hl.Adornee = arrow
-                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                hl.FillColor = COLORS.StairUp
-                hl.OutlineColor = Color3.new(1, 1, 1)
-                hl.FillTransparency = 0.25
-                hl.OutlineTransparency = 0
-                hl.Parent = holder
-                table.insert(stairs, { Source = w1.Model, Center = center, UpDir = upDir, Arrow = arrow, Highlight = hl, PointingUp = true })
+                local arrow = createPathArrowModel(center, upDir, len, upFolder)
+                table.insert(stairs, { Source = w1.Model, Center = center, UpDir = upDir, Arrow = arrow, PointingUp = true })
             end
         end
     end
@@ -819,24 +855,30 @@ do
             if #stairs > 0 then clearStairs() end
             return
         end
+        local now = os.clock()
         if cachedStairMap ~= map or #stairs == 0 then
+            lastRescanTime = now
             scanMapStairs(map)
+        elseif (now - lastRescanTime) >= 1.5 then
+            lastRescanTime = now
+            local walls = collectStairWalls(map)
+            if #walls ~= lastWallCount then
+                scanMapStairs(map, walls)
+            end
         end
         for i = #stairs, 1, -1 do
             local entry = stairs[i]
-            if not (entry.Source and entry.Source.Parent and entry.Arrow and entry.Arrow.Parent and entry.Highlight and entry.Highlight.Parent) then
-                if entry.Highlight then entry.Highlight:Destroy() end
+            if not (entry.Source and entry.Source.Parent and entry.Arrow and entry.Arrow.Parent) then
                 if entry.Arrow then entry.Arrow:Destroy() end
                 table.remove(stairs, i)
             else
                 local shouldUp = myY == nil or entry.Center.Y >= (myY - 1.0)
-                local color = shouldUp and COLORS.StairUp or COLORS.StairDown
                 if entry.PointingUp ~= shouldUp then
                     entry.PointingUp = shouldUp
                     local dir = shouldUp and entry.UpDir or -entry.UpDir
                     entry.Arrow:PivotTo(CFrame.lookAt(entry.Center, entry.Center + dir, Vector3.new(0, 1, 0)))
+                    entry.Arrow.Parent = shouldUp and upFolder or downFolder
                 end
-                entry.Highlight.FillColor = color
             end
         end
     end
@@ -859,47 +901,11 @@ do
         return nil
     end
 
-    local cachedFloorMap = nil
-    local floorHeights = {}
-
-    local function getCurrentFloorNum(map, fixedDoors, myPos)
-        if not myPos then return nil end
-        if cachedFloorMap ~= map or not next(floorHeights) then
-            cachedFloorMap = map
-            table.clear(floorHeights)
-            for floorNum = 1, 3 do
-                local ff = fixedDoors:FindFirstChild("Floor" .. floorNum)
-                if ff then
-                    for _, obj in ipairs(ff:GetChildren()) do
-                        if obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
-                            local part = getAdorneePart(obj)
-                            if part then
-                                floorHeights[floorNum] = part.Position.Y
-                                break
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        local bestFloor, bestDiff = nil, math.huge
-        for floorNum, fy in pairs(floorHeights) do
-            local diff = math.abs(myPos.Y - fy)
-            if diff < bestDiff then
-                bestDiff = diff
-                bestFloor = floorNum
-            end
-        end
-        return bestFloor
-    end
-
     local function updateEsp()
         local map = Workspace:FindFirstChild("HideAndSeekMap")
         if not map then
             clearBillboards()
             clearStairs()
-            cachedFloorMap = nil
-            table.clear(floorHeights)
             return
         end
         ensureContainers()
@@ -916,7 +922,6 @@ do
         local activeTargets = {}
         local fixedDoors = map:FindFirstChild("NEWFIXEDDOORS")
         if fixedDoors then
-            local myFloor = getCurrentFloorNum(map, fixedDoors, myPos)
             for floorNum = 1, 3 do
                 local floorFolder = fixedDoors:FindFirstChild("Floor" .. floorNum)
                 if floorFolder then
@@ -939,11 +944,11 @@ do
                                     end
                                 end
                             end
-                        elseif Config.HnsShowDoors and not hasAllKeys and (myFloor == nil or floorNum == myFloor) and obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
+                        elseif Config.HnsShowDoors and not hasAllKeys and obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
                             local keyNeeded = obj:GetAttribute("KeyNeeded")
                             if keyNeeded and not obj:GetAttribute("UNLOCKED") and myKeys[keyNeeded] then
                                 local part = getAdorneePart(obj)
-                                if part then
+                                if part and (not myPos or math.abs(part.Position.Y - myPos.Y) <= 10) then
                                     activeTargets[obj] = true
                                     local dist = myPos and math.floor((part.Position - myPos).Magnitude + 0.5) or 0
                                     setIconEsp(obj, part, SHAPE_ICONS[keyNeeded], string.format("%dm", dist), COLORS.DoorTint, Color3.new(1, 1, 1), 22)
@@ -1010,7 +1015,8 @@ do
             clearBillboards()
             clearStairs()
             if holder and holder.Parent then holder:Destroy() end
-            if arrowFolder and arrowFolder.Parent then arrowFolder:Destroy() end
+            if upFolder and upFolder.Parent then upFolder:Destroy() end
+            if downFolder and downFolder.Parent then downFolder:Destroy() end
         end
     })
 end
