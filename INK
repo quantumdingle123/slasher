@@ -335,7 +335,7 @@ end))
 do
     local BLOCKED = { InjuredWalking = true, Crawling = true, CantRun = true }
     local BASE_WS, SPRINT_WS = 14, 28
-    local conns = {}
+    local conns, charConns = {}, {}
     local isSettingSpeed = false
     local wasInjured = false
     local SharedFunctions, origCheckIfStunned = nil, nil
@@ -346,7 +346,7 @@ do
         local mods = ReplicatedStorage:FindFirstChild("Modules")
         local mod = mods and mods:FindFirstChild("SharedFunctions")
         if not mod then return end
-        local ok, sf = safeCall("RemoveInjury.Require", require, mod)
+        local ok, sf = safeCall("AntiInjury.Require", require, mod)
         if ok and type(sf) == "table" and type(sf.CheckIfStunned) == "function" then
             SharedFunctions = sf
             origCheckIfStunned = sf.CheckIfStunned
@@ -370,15 +370,17 @@ do
     end
 
     local function fixWalkSpeed(char, hum)
-        if isSettingSpeed or not (Config.RemoveInjury and char and hum) then return end
+        if isSettingSpeed or not (Alive and Config.RemoveInjury and char and hum) then return end
         if hum.Health <= 0 or char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll") then return end
         local ws = hum.WalkSpeed
         if ws <= 0 then return end
-        if wasInjured and ws < BASE_WS then
+        local injuredNow = wasInjured or (hum.MaxHealth > 0 and hum.Health < hum.MaxHealth)
+        if injuredNow and ws < BASE_WS then
+            wasInjured = true
             isSettingSpeed = true
             hum.WalkSpeed = math.clamp(ws * 2, BASE_WS, SPRINT_WS)
             isSettingSpeed = false
-        elseif wasInjured and ws == BASE_WS then
+        elseif injuredNow and ws == BASE_WS then
             local recentRun = char:GetAttribute("RecentRun")
             if type(recentRun) == "number" and (tick() - recentRun) < 1.5 then
                 isSettingSpeed = true
@@ -389,6 +391,7 @@ do
     end
 
     local function bindChar(char)
+        disconnectList(charConns)
         if not char then return end
         wasInjured = false
         for _, child in ipairs(char:GetChildren()) do
@@ -402,14 +405,19 @@ do
         local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
         if hum then
             fixWalkSpeed(char, hum)
-            table.insert(conns, hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+            table.insert(charConns, hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
                 fixWalkSpeed(char, hum)
             end))
-            table.insert(conns, hum.HealthChanged:Connect(function(hp)
-                if hp >= hum.MaxHealth then wasInjured = false end
+            table.insert(charConns, hum.HealthChanged:Connect(function(hp)
+                if hp >= hum.MaxHealth then
+                    wasInjured = false
+                else
+                    fixWalkSpeed(char, hum)
+                end
             end))
         end
-        table.insert(conns, char.ChildAdded:Connect(function(child)
+        table.insert(charConns, char.ChildAdded:Connect(function(child)
+            if not (Alive and Config.RemoveInjury) then return end
             if BLOCKED[child.Name] then
                 wasInjured = true
                 task.defer(function()
@@ -425,20 +433,17 @@ do
         end))
     end
 
-    Lifecycle.Register("RemoveInjury", {
+    Lifecycle.Register("AntiInjury", {
         IsEnabled = function() return Config.RemoveInjury end,
-        IsRelevant = function(cg)
-            if cg == "RedLightGreenLight" then return true end
-            local c = LocalPlayer.Character
-            return c ~= nil and (c:FindFirstChild("InjuredWalking") ~= nil or c:FindFirstChild("Crawling") ~= nil)
-        end,
         Start = function()
+            disconnectList(charConns)
             disconnectList(conns)
             installHook()
             if LocalPlayer.Character then bindChar(LocalPlayer.Character) end
             table.insert(conns, LocalPlayer.CharacterAdded:Connect(bindChar))
         end,
         Stop = function()
+            disconnectList(charConns)
             disconnectList(conns)
             wasInjured = false
             restoreHook()
@@ -3299,8 +3304,8 @@ local MainTab = Window:CreateTab("Main", "Mini Games")
 
 local CatRLGL = MainTab:CreateCategory("Red Light, Green Light", true, 1)
 CatRLGL:CreateToggle(
-    "Remove Injury",
-    "Removes injury slowdown",
+    "Anti Injury",
+    "Prevents injury slowdown",
     Config.RemoveInjury,
     function(val)
         Config.RemoveInjury = val
