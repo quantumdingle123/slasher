@@ -854,11 +854,47 @@ do
         return nil
     end
 
+    local cachedFloorMap = nil
+    local floorHeights = {}
+
+    local function getCurrentFloorNum(map, fixedDoors, myPos)
+        if not myPos then return nil end
+        if cachedFloorMap ~= map or not next(floorHeights) then
+            cachedFloorMap = map
+            table.clear(floorHeights)
+            for floorNum = 1, 3 do
+                local ff = fixedDoors:FindFirstChild("Floor" .. floorNum)
+                if ff then
+                    for _, obj in ipairs(ff:GetChildren()) do
+                        if obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
+                            local part = getAdorneePart(obj)
+                            if part then
+                                floorHeights[floorNum] = part.Position.Y
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        local bestFloor, bestDiff = nil, math.huge
+        for floorNum, fy in pairs(floorHeights) do
+            local diff = math.abs(myPos.Y - fy)
+            if diff < bestDiff then
+                bestDiff = diff
+                bestFloor = floorNum
+            end
+        end
+        return bestFloor
+    end
+
     local function updateEsp()
         local map = Workspace:FindFirstChild("HideAndSeekMap")
         if not map then
             clearBillboards()
             clearStairs()
+            cachedFloorMap = nil
+            table.clear(floorHeights)
             return
         end
         ensureContainers()
@@ -875,6 +911,7 @@ do
         local activeTargets = {}
         local fixedDoors = map:FindFirstChild("NEWFIXEDDOORS")
         if fixedDoors then
+            local myFloor = getCurrentFloorNum(map, fixedDoors, myPos)
             for floorNum = 1, 3 do
                 local floorFolder = fixedDoors:FindFirstChild("Floor" .. floorNum)
                 if floorFolder then
@@ -897,7 +934,7 @@ do
                                     end
                                 end
                             end
-                        elseif Config.HnsShowDoors and not hasAllKeys and obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
+                        elseif Config.HnsShowDoors and not hasAllKeys and (myFloor == nil or floorNum == myFloor) and obj:IsA("Model") and obj.Name == "FullDoorAnimated" then
                             local keyNeeded = obj:GetAttribute("KeyNeeded")
                             if keyNeeded and not obj:GetAttribute("UNLOCKED") and myKeys[keyNeeded] then
                                 local part = getAdorneePart(obj)
