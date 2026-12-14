@@ -1659,12 +1659,17 @@ do
 
     local function pressBtn(btn)
         if type(firesignal) == "function" then
-            pcall(firesignal, btn.MouseButton1Click)
-            return
+            local ok, err = pcall(firesignal, btn.MouseButton1Click)
+            if ok then return end
+            bark("autoTug.press", err)
         end
         if type(getconnections) == "function" then
             for _, c in getconnections(btn.MouseButton1Click) do
-                if c.Function then task.spawn(c.Function) end
+                if type(c.Fire) == "function" then
+                    pcall(c.Fire, c)
+                elseif c.Function then
+                    task.spawn(c.Function)
+                end
             end
         end
     end
@@ -1704,21 +1709,28 @@ do
         end))
 
         local prevRot, lastZone = arrow.Rotation, zone.Rotation
-        local degPerFrame, inZone, targetFrame, pressed, lastPress = 3, 0, nil, false, 0
+        local degPerFrame, inZone, targetFrame, pressed, lastPress, moving = 3, 0, nil, false, 0, false
 
         table.insert(activeConns, Run.Heartbeat:Connect(function()
             if not (alive and cfg.autoTug) then return end
-            if not (gui.Parent and circle.Visible) or lp:GetAttribute("TugOfWarPhase") ~= "QTE" or (failText and failText.Visible) then
+            if not (gui.Parent and circle.Visible) or lp:GetAttribute("TugOfWarPhase") ~= "QTE" then
+                inZone, targetFrame, pressed, moving = 0, nil, false, false
+                return
+            end
+            if failText and failText.Visible and failText.TextTransparency < 0.9 then
                 inZone, targetFrame, pressed = 0, nil, false
                 return
             end
 
             local curA, curZ = arrow.Rotation, zone.Rotation
             local step = math.abs(angleDiff(curA, prevRot))
+            if step > 0.05 then moving = true end
             if step > 0.1 and step < 60 then
                 degPerFrame = degPerFrame * 0.6 + step * 0.4
             end
             prevRot = curA
+
+            if not moving then return end
 
             if curZ ~= lastZone then
                 lastZone = curZ
