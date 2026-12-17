@@ -324,13 +324,24 @@ table.insert(globalConns, lp.CharacterAdded:Connect(function(char)
 end))
 
 do
-    local blocked = { InjuredWalking = true, Crawling = true, CantRun = true }
-    local baseWs, sprintWs = 14, 28
     local conns, charConns = {}, {}
-    local settingWs = false
-    local injured = false
     local sf, origStun = nil, nil
     local hooked = false
+
+    local function hasInjury(char)
+        if not char then return false end
+        if char:FindFirstChild("InjuredWalking") or char:FindFirstChild("Crawling") then return true end
+        for _, ch in char:GetChildren() do
+            if ch.Name == "Stun" and ch:GetAttribute("InjuredWalking") ~= nil then return true end
+        end
+        return false
+    end
+
+    local function injuryTag(ch)
+        if ch.Name == "InjuredWalking" or ch.Name == "Crawling" then return true end
+        if ch.Name == "Stun" and ch:GetAttribute("InjuredWalking") ~= nil then return true end
+        return ch.Name == "CantRun" and readGame() == "RedLightGreenLight"
+    end
 
     local function installHook()
         if hooked then return end
@@ -343,7 +354,9 @@ do
             origStun = loaded.CheckIfStunned
             loaded.CheckIfStunned = function(char, opts, ...)
                 if alive and cfg.removeInjury and char == lp.Character and type(opts) == "table" and opts.running then
-                    if not (char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll")) then return false end
+                    if not (char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll")) and hasInjury(char) then
+                        return false
+                    end
                 end
                 return origStun(char, opts, ...)
             end
@@ -356,67 +369,20 @@ do
         hooked = false
     end
 
-    local function fixWs(char, hum)
-        if settingWs or not (alive and cfg.removeInjury and char and hum) then return end
-        if hum.Health <= 0 or char:FindFirstChild("Dead") or char:FindFirstChild("Ragdoll") then return end
-        local ws = hum.WalkSpeed
-        if ws <= 0 then return end
-        local hurt = injured or (hum.MaxHealth > 0 and hum.Health < hum.MaxHealth)
-        if hurt and ws < baseWs then
-            injured = true
-            settingWs = true
-            hum.WalkSpeed = math.clamp(ws * 2, baseWs, sprintWs)
-            settingWs = false
-        elseif hurt and ws == baseWs then
-            local recent = char:GetAttribute("RecentRun")
-            if type(recent) == "number" and (tick() - recent) < 1.5 then
-                settingWs = true
-                hum.WalkSpeed = sprintWs
-                settingWs = false
-            end
-        end
+    local function dropTag(ch)
+        task.defer(function()
+            if alive and cfg.removeInjury and ch and ch.Parent then pcall(ch.Destroy, ch) end
+        end)
     end
 
     local function bindChar(char)
         dropConns(charConns)
         if not char then return end
-        injured = false
         for _, ch in char:GetChildren() do
-            if blocked[ch.Name] then
-                injured = true
-                task.defer(function()
-                    if ch and ch.Parent then pcall(ch.Destroy, ch) end
-                end)
-            end
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-        if hum then
-            fixWs(char, hum)
-            table.insert(charConns, hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-                fixWs(char, hum)
-            end))
-            table.insert(charConns, hum.HealthChanged:Connect(function(hp)
-                if hp >= hum.MaxHealth then
-                    injured = false
-                else
-                    fixWs(char, hum)
-                end
-            end))
+            if injuryTag(ch) then dropTag(ch) end
         end
         table.insert(charConns, char.ChildAdded:Connect(function(ch)
-            if not (alive and cfg.removeInjury) then return end
-            if blocked[ch.Name] then
-                injured = true
-                task.defer(function()
-                    if ch and ch.Parent then pcall(ch.Destroy, ch) end
-                    fixWs(char, char:FindFirstChildOfClass("Humanoid"))
-                end)
-            elseif injured and ch:IsA("NumberValue") and ch.Name == "Value" then
-                task.defer(function()
-                    if ch and ch.Parent then pcall(ch.Destroy, ch) end
-                    fixWs(char, char:FindFirstChildOfClass("Humanoid"))
-                end)
-            end
+            if alive and cfg.removeInjury and injuryTag(ch) then dropTag(ch) end
         end))
     end
 
@@ -432,7 +398,6 @@ do
         stop = function()
             dropConns(charConns)
             dropConns(conns)
-            injured = false
             restoreHook()
         end
     })
